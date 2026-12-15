@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '1.4.0'
+$version = '1.6.0'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $bc = New-Object Windows.Media.BrushConverter
@@ -118,7 +118,7 @@ function Get-Current { if (Test-Path $cur) { (Get-Content $cur -Raw).Trim() } }
 function Get-Launch { if (Test-Path $launchFile) { (Get-Content $launchFile -Raw).Trim() } else { 'riot_client' } }
 function Test-Session { (Test-Path "$data\RiotGamesPrivateSettings.yaml") -and (Select-String "$data\RiotGamesPrivateSettings.yaml" -Pattern 'ssid|^\s+refresh_token:\s*"' -Quiet) }
 function Test-InGame { [bool](Get-Process VALORANT-Win64-Shipping, 'League of Legends' -ErrorAction SilentlyContinue) }
-function Get-RiotProcs { Get-Process RiotClientServices, 'Riot Client', RiotClientCrashHandler, LeagueClient*, VALORANT* -ErrorAction SilentlyContinue }
+function Get-RiotProcs { Get-Process RiotClientServices, 'Riot Client', RiotClientCrashHandler, LeagueClient*, VALORANT*, Deceive -ErrorAction SilentlyContinue }
 function Save-Into($n) {
     $tmp = "$store\.tmp"
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -325,6 +325,15 @@ function Get-Ago($a) {
             </Ellipse>
           </Border>
         </Grid>
+        <Grid Margin="4,9,2,1" ToolTip="Lance le jeu en hors ligne dans le chat Riot (via Deceive)">
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBlock Text="Apparaître hors ligne" FontSize="11" Foreground="#7E7E8A" VerticalAlignment="Center"/>
+          <Border x:Name="OffTog" Grid.Column="1" Width="34" Height="19" CornerRadius="9.5" Cursor="Hand">
+            <Ellipse Width="13" Height="13" Fill="White" HorizontalAlignment="Left" Margin="3,0,0,0">
+              <Ellipse.RenderTransform><TranslateTransform x:Name="OffTogX"/></Ellipse.RenderTransform>
+            </Ellipse>
+          </Border>
+        </Grid>
       </StackPanel>
     </Border>
   </Grid>
@@ -332,7 +341,7 @@ function Get-Ago($a) {
 '@
 $win = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
 foreach ($n in 'Card', 'Zoom', 'Slide', 'Logo', 'Sub', 'Plus', 'PlusRot', 'Quit', 'Empty', 'Float', 'List', 'AddBox', 'Ph', 'NameBox',
-    'Pending', 'Rot', 'PendTitle', 'Cancel', 'Status', 'StatusText', 'Thumb', 'ThumbX', 'Seg', 'StartRow', 'Tog', 'TogX', 'Upd', 'UpdText', 'UpdBtn') {
+    'Pending', 'Rot', 'PendTitle', 'Cancel', 'Status', 'StatusText', 'Thumb', 'ThumbX', 'Seg', 'StartRow', 'Tog', 'TogX', 'OffTog', 'OffTogX','Upd', 'UpdText', 'UpdBtn') {
     Set-Variable "x$n" $win.FindName($n) -Scope Script
 }
 $xLogo.ToolTip = "Riot Switch $version · Ctrl+Alt+R"
@@ -431,7 +440,11 @@ function New-Row($a, $on) {
     $row.Add_MouseLeftButtonDown({ if (-not $script:editing) { Set-Scale $this.FindName('Av') 0.94 90 } })
     $row.Add_MouseLeftButtonUp({
         if ($script:editing) { return }
-        if ($this.Tag -ne (Get-Current)) { Switch-To $this.Tag } else { Set-Scale $this.FindName('Av') 1.08 }
+        if ($this.Tag -ne (Get-Current)) { Switch-To $this.Tag }
+        else {
+            Set-Scale $this.FindName('Av') 1.08
+            if (-not (Get-Process 'Riot Client', LeagueClient, VALORANT* -ErrorAction SilentlyContinue) -and (Test-CanAct)) { Close-RiotThen 'relaunch' $null; $hideTimer.Start() }
+        }
     })
     $tb.Add_MouseEnter({ $this.Foreground = Br '#E6E6EC' })
     $tb.Add_MouseLeave({ $this.Foreground = Br '#7E7E8A' })
@@ -602,10 +615,11 @@ function Move-Thumb([bool]$animate) {
 $startLnk = "$([Environment]::GetFolderPath('Startup'))\Riot Switch.lnk"
 $vbs = "$PSScriptRoot\RiotSwitch.vbs"
 $xTog.Background = New-Object Windows.Media.SolidColorBrush((Col '#26FFFFFF'))
-function Set-Toggle([bool]$on, [bool]$animate) {
+$xOffTog.Background = New-Object Windows.Media.SolidColorBrush((Col '#26FFFFFF'))
+function Set-Toggle([bool]$on, [bool]$animate, $tog = $xTog, $knob = $xTogX) {
     $ms = if ($animate) { 260 } else { 1 }
-    Fade-Bg $xTog $(if ($on) { '#FF4655' } else { '#26FFFFFF' }) $ms
-    $xTogX.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, (Anim $(if ($on) { 15 } else { 0 }) $ms $null 0 (Ease Back)))
+    Fade-Bg $tog $(if ($on) { '#FF4655' } else { '#26FFFFFF' }) $ms
+    $knob.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, (Anim $(if ($on) { 15 } else { 0 }) $ms $null 0 (Ease Back)))
 }
 function Set-Startup([bool]$on) {
     if ($on) {
@@ -617,9 +631,324 @@ function Set-Startup([bool]$on) {
 $xTog.Add_MouseLeftButtonUp({ $on = -not (Test-Path $startLnk); Set-Startup $on; Set-Toggle $on $true })
 if (-not (Test-Path $vbs)) { $xStartRow.Visibility = 'Collapsed' }
 
+$offFile = "$store\.offline"
+function Test-Offline { Test-Path $offFile }
+function Get-Deceive {
+    foreach ($p in "$PSScriptRoot\Deceive.exe", "$env:USERPROFILE\Downloads\Deceive.exe") { if (Test-Path $p) { return $p } }
+    try {
+        $rel = Invoke-RestMethod 'https://api.github.com/repos/molenzwiebel/Deceive/releases/latest' -TimeoutSec 15
+        $url = ($rel.assets | Where-Object name -eq 'Deceive.exe' | Select-Object -First 1).browser_download_url
+        Invoke-WebRequest $url -OutFile "$PSScriptRoot\Deceive.exe" -UseBasicParsing -TimeoutSec 60
+        "$PSScriptRoot\Deceive.exe"
+    } catch { Write-Log "Deceive: $($_.Exception.Message)"; Show-Error 'Téléchargement de Deceive impossible.' }
+}
+$relayCs = @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Xml;
+using System.Xml.Linq;
+
+public static class RsOffline
+{
+    public static string Status = "offline";
+    public static string LocalHost = "127.0.0.1";
+    public static string LogPath;
+    public static int ChatPort, ConfigPort;
+    public static string RealHost;
+    public static int RealPort;
+    static X509Certificate2 cert;
+    static TcpListener chatL, cfgL;
+    static readonly List<Conn> conns = new List<Conn>();
+    static readonly object logLock = new object();
+
+    public static void Log(string m)
+    {
+        if (LogPath == null) return;
+        try { lock (logLock) File.AppendAllText(LogPath, DateTime.Now.ToString("HH:mm:ss.fff") + " " + m + "\r\n"); } catch { }
+    }
+
+
+    public static X509Certificate2 LoadPfx(string path, string pass)
+    {
+        var all = new X509Certificate2Collection();
+        all.Import(path, pass, X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.PersistKeySet);
+        X509Certificate2 leaf = null;
+        var ca = new X509Store(StoreName.CertificateAuthority, StoreLocation.CurrentUser);
+        ca.Open(OpenFlags.ReadWrite);
+        foreach (var c in all)
+        {
+            if (c.HasPrivateKey) leaf = c;
+            else if (c.Subject != c.Issuer) ca.Add(c);
+        }
+        ca.Close();
+        return leaf;
+    }
+
+    public static void Start(X509Certificate2 certificate)
+    {
+        Stop();
+        cert = certificate;
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+        chatL = new TcpListener(IPAddress.Loopback, 0); chatL.Start(); ChatPort = ((IPEndPoint)chatL.LocalEndpoint).Port;
+        cfgL = new TcpListener(IPAddress.Loopback, 0); cfgL.Start(); ConfigPort = ((IPEndPoint)cfgL.LocalEndpoint).Port;
+        Spawn(() => Accept(cfgL, ServeConfig));
+        Spawn(() => Accept(chatL, ServeChat));
+        Log("relais prêt config=" + ConfigPort + " chat=" + ChatPort);
+    }
+
+    public static void Stop()
+    {
+        try { if (chatL != null) chatL.Stop(); } catch { }
+        try { if (cfgL != null) cfgL.Stop(); } catch { }
+        lock (conns) { foreach (var c in conns.ToArray()) c.Close(); conns.Clear(); }
+        chatL = cfgL = null;
+    }
+
+    public static bool Running { get { return chatL != null; } }
+
+    public static void SetStatus(string s)
+    {
+        Status = s;
+        lock (conns) foreach (var c in conns) c.Resend();
+    }
+
+    static void Spawn(ThreadStart f) { new Thread(f) { IsBackground = true }.Start(); }
+
+    static void Accept(TcpListener l, Action<TcpClient> serve)
+    {
+        while (true)
+        {
+            TcpClient c;
+            try { c = l.AcceptTcpClient(); } catch { return; }
+            Spawn(() => { try { serve(c); } catch (Exception e) { Log("erreur: " + e.Message + (e.InnerException != null ? " | " + e.InnerException.Message : "")); try { c.Close(); } catch { } } });
+        }
+    }
+
+    static void ServeConfig(TcpClient client)
+    {
+        using (client)
+        {
+            var s = client.GetStream();
+            var head = ReadHead(s);
+            if (head == null) return;
+            var lines = head.Split(new[] { "\r\n" }, StringSplitOptions.None);
+            var path = lines[0].Split(' ')[1];
+            var h = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var line in lines.Skip(1)) { var i = line.IndexOf(':'); if (i > 0) h[line.Substring(0, i).Trim()] = line.Substring(i + 1).Trim(); }
+
+            var req = (HttpWebRequest)WebRequest.Create("https://clientconfig.rpg.riotgames.com" + path);
+            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            string v;
+            if (h.TryGetValue("User-Agent", out v)) req.UserAgent = v;
+            if (h.TryGetValue("Authorization", out v)) req.Headers["Authorization"] = v;
+            if (h.TryGetValue("X-Riot-Entitlements-JWT", out v)) req.Headers["X-Riot-Entitlements-JWT"] = v;
+            int code; string body;
+            try { using (var r = (HttpWebResponse)req.GetResponse()) { code = (int)r.StatusCode; body = new StreamReader(r.GetResponseStream()).ReadToEnd(); } }
+            catch (WebException e)
+            {
+                var r = e.Response as HttpWebResponse;
+                if (r == null) throw;
+                code = (int)r.StatusCode; body = new StreamReader(r.GetResponseStream()).ReadToEnd();
+            }
+            Log("config " + code + " " + path.Split('?')[0]);
+            if (code == 200) body = Rewrite(body, h.TryGetValue("Authorization", out v) ? v : null);
+            var bytes = Encoding.UTF8.GetBytes(body);
+            var hdr = Encoding.ASCII.GetBytes("HTTP/1.1 " + code + " OK\r\nContent-Type: application/json\r\nContent-Length: " + bytes.Length + "\r\nConnection: close\r\n\r\n");
+            s.Write(hdr, 0, hdr.Length); s.Write(bytes, 0, bytes.Length);
+        }
+    }
+
+    static string ReadHead(Stream s)
+    {
+        var sb = new StringBuilder(); var b = new byte[1];
+        while (s.Read(b, 0, 1) == 1) { sb.Append((char)b[0]); if (sb.Length > 4 && sb.ToString(sb.Length - 4, 4) == "\r\n\r\n") return sb.ToString(); if (sb.Length > 65536) break; }
+        return null;
+    }
+
+    static string Rewrite(string body, string auth)
+    {
+        var js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+        Dictionary<string, object> o;
+        try { o = js.Deserialize<Dictionary<string, object>>(body); } catch { return body; }
+        if (o == null || !o.ContainsKey("chat.host")) return body;
+        var host = o["chat.host"] as string;
+        var port = o.ContainsKey("chat.port") ? Convert.ToInt32(o["chat.port"]) : 5223;
+        var aff = o.ContainsKey("chat.affinities") ? o["chat.affinities"] as Dictionary<string, object> : null;
+        if (aff != null)
+        {
+            object en;
+            if (o.TryGetValue("chat.affinity.enabled", out en) && en is bool && (bool)en && auth != null)
+            {
+                try
+                {
+                    var pr = (HttpWebRequest)WebRequest.Create("https://riot-geo.pas.si.riotgames.com/pas/v1/service/chat");
+                    pr.Headers["Authorization"] = auth;
+                    string jwt; using (var r = pr.GetResponse()) jwt = new StreamReader(r.GetResponseStream()).ReadToEnd();
+                    var p = jwt.Split('.')[1].Replace('-', '+').Replace('_', '/'); p = p.PadRight(p.Length + (4 - p.Length % 4) % 4, '=');
+                    var claims = js.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(Convert.FromBase64String(p)));
+                    object a; object ah;
+                    if (claims.TryGetValue("affinity", out a) && aff.TryGetValue(a.ToString(), out ah)) host = ah.ToString();
+                }
+                catch (Exception e) { Log("affinité inconnue: " + e.Message); }
+            }
+            foreach (var k in aff.Keys.ToList()) aff[k] = LocalHost;
+        }
+        o["chat.host"] = LocalHost;
+        o["chat.port"] = ChatPort;
+        o["chat.allow_bad_cert.enabled"] = true;
+        RealHost = host; RealPort = port;
+        Log("chat réel " + host + ":" + port);
+        return js.Serialize(o);
+    }
+
+    static void ServeChat(TcpClient client)
+    {
+        if (RealHost == null) { client.Close(); return; }
+        var inc = new SslStream(client.GetStream(), false);
+        inc.AuthenticateAsServer(cert, false, SslProtocols.None, false);
+        var up = new TcpClient(RealHost, RealPort);
+        var outg = new SslStream(up.GetStream(), false);
+        outg.AuthenticateAsClient(RealHost);
+        Log("chat connecté (statut " + Status + ")");
+        var c = new Conn { In = inc, Out = outg, A = client, B = up };
+        lock (conns) conns.Add(c);
+        Spawn(() => c.Pump(outg, inc, false));
+        c.Pump(inc, outg, true);
+    }
+
+    class Conn
+    {
+        public SslStream In, Out;
+        public TcpClient A, B;
+        public string LastPresence;
+        readonly object wl = new object();
+
+        public void Pump(Stream from, Stream to, bool toServer)
+        {
+            var buf = new byte[16384];
+            try
+            {
+                int n;
+                while ((n = from.Read(buf, 0, buf.Length)) > 0)
+                {
+                    var text = Encoding.UTF8.GetString(buf, 0, n);
+                    if (toServer && text.Contains("<presence"))
+                    {
+                        LastPresence = text;
+                        var masked = Mask(text, Status);
+                        var i = masked.IndexOf("<show>");
+                        Log("présence envoyée: " + (i < 0 ? "?" : masked.Substring(i, Math.Min(22, masked.Length - i))));
+                        Send(Out, masked);
+                    }
+                    else Send(to, buf, n);
+                }
+            }
+            catch { }
+            Close();
+        }
+
+        public void Resend() { var p = LastPresence; if (p != null) try { Send(Out, Mask(p, Status)); } catch { } }
+
+        void Send(Stream s, string t) { var b = Encoding.UTF8.GetBytes(t); Send(s, b, b.Length); }
+        void Send(Stream s, byte[] b, int n) { lock (wl) { s.Write(b, 0, n); s.Flush(); } }
+
+        public void Close()
+        {
+            lock (conns) conns.Remove(this);
+            try { A.Close(); } catch { }
+            try { B.Close(); } catch { }
+        }
+    }
+
+    public static string Mask(string xml, string status)
+    {
+        if (status == "chat") return xml;
+        XElement root;
+        try { root = XElement.Parse("<x>" + xml + "</x>"); } catch { return xml; }
+        foreach (var p in root.Elements("presence"))
+        {
+            if (p.Attribute("to") != null) continue;
+            var show = p.Element("show");
+            if (show != null) show.Value = status;
+            var st = p.Element("status"); if (st != null) st.Remove();
+            var games = p.Element("games");
+            if (games == null) continue;
+            foreach (var g in games.Elements().ToList())
+            {
+                if (status == "mobile" && g.Name == "league_of_legends")
+                {
+                    var s = g.Element("st"); if (s != null) s.Value = "mobile";
+                    foreach (var k in new[] { "p", "m" }) { var e = g.Element(k); if (e != null) e.Remove(); }
+                }
+                else g.Remove();
+            }
+        }
+        var sb = new StringBuilder();
+        using (var w = XmlWriter.Create(sb, new XmlWriterSettings { OmitXmlDeclaration = true, ConformanceLevel = ConformanceLevel.Fragment }))
+            foreach (var e in root.Elements()) e.WriteTo(w);
+        return sb.ToString();
+    }
+}
+'@
+$certUrl = 'https://github.com/Rub19/riot-switch/releases/download/chat-cert/chat.pfx'
+$script:certTry = [datetime]::MinValue
+function Test-CertOk($p) {
+    if (-not (Test-Path $p)) { return $false }
+    try { (New-Object Security.Cryptography.X509Certificates.X509Certificate2($p, 'riotswitch')).NotAfter -gt (Get-Date).AddDays(1) } catch { $false }
+}
+function Get-ChatCert {
+    foreach ($p in "$env:USERPROFILE\.riotswitch\chat.pfx", "$store\chat.pfx") { if (Test-CertOk $p) { return $p } }
+    if ((Get-Date) -lt $script:certTry) { return }
+    $script:certTry = (Get-Date).AddHours(6)
+    try { Invoke-WebRequest $certUrl -OutFile "$store\chat.pfx" -UseBasicParsing -TimeoutSec 20; if (Test-CertOk "$store\chat.pfx") { "$store\chat.pfx" } } catch { }
+}
+function Start-Relay($pfx) {
+    if (-not ('RsOffline' -as [type])) { Add-Type -TypeDefinition $relayCs -ReferencedAssemblies System.Web.Extensions, System.Xml, System.Xml.Linq, System.Core, System.Security }
+    [RsOffline]::LogPath = "$store\.relay.log"
+    [RsOffline]::LocalHost = 'chat-local.ethone.dev'
+    [RsOffline]::Status = $(if (Test-Offline) { 'offline' } else { 'chat' })
+    [RsOffline]::Start([RsOffline]::LoadPfx($pfx, 'riotswitch'))
+}
+function Test-RelayLive { ('RsOffline' -as [type]) -and [RsOffline]::Running -and [bool](Get-Process RiotClientServices -ErrorAction SilentlyContinue) }
+
+$xOffTog.Add_MouseLeftButtonUp({
+    $on = -not (Test-Offline)
+    if ($on -and -not (Test-RelayLive) -and -not (Get-ChatCert) -and -not (Get-Deceive)) { return }
+    if ($on) { Set-Content $offFile 1 } else { Remove-Item $offFile -ErrorAction SilentlyContinue }
+    Set-Toggle $on $true $xOffTog $xOffTogX
+    if (Test-RelayLive) { [RsOffline]::SetStatus($(if ($on) { 'offline' } else { 'chat' })); return }
+    if (Test-InGame) { Show-Error 'Ferme le jeu : le changement s''appliquera au prochain lancement.' }
+    elseif ((Get-Process 'Riot Client', LeagueClient -ErrorAction SilentlyContinue) -and -not $script:busy -and -not $script:pending) { Close-RiotThen 'relaunch' $null }
+})
+
 function Start-RiotProduct {
     $p = Get-Launch
     $arg = if ($p -eq 'riot_client') { '--launch-product=riot_client' } else { "--launch-product=$p --launch-patchline=live" }
+    $pfx = Get-ChatCert
+    if ($pfx) {
+        try { Start-Relay $pfx; Start-Process $rc "--client-config-url=`"http://127.0.0.1:$([RsOffline]::ConfigPort)`" $arg"; return }
+        catch { Write-Log "Relais: $($_.Exception.Message)" }
+    }
+    if (Test-Offline) {
+        $exe = Get-Deceive
+        if ($exe) {
+            $dd = "$env:APPDATA\Deceive"; New-Item -ItemType Directory -Force $dd | Out-Null
+            [IO.File]::WriteAllText("$dd\startupStatus", 'offline'); [IO.File]::WriteAllText("$dd\introductionShown", '')
+            Start-Process $exe @{ riot_client = 'RiotClient'; valorant = 'VALORANT'; league_of_legends = 'LoL' }[$p]
+            return
+        }
+    }
     Start-Process $rc $arg
 }
 
@@ -653,6 +982,7 @@ $hideTimer.Add_Tick({ $hideTimer.Stop(); Hide-Window })
 
 function Complete-Step {
     Save-Active
+    if ($script:mode -eq 'relaunch') { Start-RiotProduct; $script:busy = $false; return }
     Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
     if ($script:mode -eq 'switch') {
         Copy-Item -LiteralPath "$store\$script:target" $data -Recurse -ErrorAction Stop
@@ -781,6 +1111,7 @@ function Show-Window {
     Animate-Rows
     Move-Thumb $false
     Set-Toggle (Test-Path $startLnk) $false
+    Set-Toggle (Test-Offline) $false $xOffTog $xOffTogX
     if (-not $rcOk) { Show-Error 'Riot Client introuvable sur ce PC.' }
 }
 function Hide-Window {

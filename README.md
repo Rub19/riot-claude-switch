@@ -20,6 +20,7 @@ Riot Switch apparaît dans la zone de notification (à côté de l’heure). Tu 
 - Au survol d’un compte : **étiquette** pour choisir un tag (Main, Smurf, Alt) et un rang (Iron → Radiant), **crayon** pour renommer, **corbeille** (deux clics) pour supprimer. Reclique sur un tag ou un rang pour l’enlever.
 - **Ouvrir ensuite** : ce qui se lance après une bascule (Client, VALORANT ou LoL).
 - **Lancer avec Windows** : active ou coupe le démarrage automatique.
+- **Apparaître hors ligne** : tes amis te voient hors ligne, mais tu gardes ta liste d’amis, les messages, le groupe et le chat en partie. Ça se change à tout moment, même en pleine partie. Clique sur le compte actif pour lancer le jeu. Riot Switch fait passer le chat par un petit relais sur ton PC (même principe que [Deceive](https://github.com/molenzwiebel/Deceive)) ; si le relais n’est pas disponible, il utilise Deceive.
 - **Échap** ferme le widget, le bouton ⏻ quitte l’app.
 
 La bascule est refusée pendant une partie en cours.
