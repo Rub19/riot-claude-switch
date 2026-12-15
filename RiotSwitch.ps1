@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '1.6.0'
+$version = '1.7.0'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $bc = New-Object Windows.Media.BrushConverter
@@ -386,11 +386,11 @@ $rowXaml = @'
       <Path.RenderTransform><RotateTransform/></Path.RenderTransform>
     </Path>
     <TextBlock x:Name="TagBtn" Grid.Column="3" Text="&#xE8EC;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12.5" Foreground="#7E7E8A"
-               Width="28" Height="28" TextAlignment="Center" Padding="0,7,0,0" Margin="4,0,0,0" Opacity="0" ToolTip="Étiquette et rang" Background="#00FFFFFF"/>
+               Width="28" Height="28" TextAlignment="Center" Padding="0,7,0,0" Margin="4,0,0,0" Opacity="0" Visibility="Collapsed" ToolTip="Étiquette et rang" Background="#00FFFFFF"/>
     <TextBlock x:Name="Pen" Grid.Column="4" Text="&#xE70F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12.5" Foreground="#7E7E8A"
-               Width="28" Height="28" TextAlignment="Center" Padding="0,7,0,0" Margin="0" Opacity="0" ToolTip="Renommer" Background="#00FFFFFF"/>
+               Width="28" Height="28" TextAlignment="Center" Padding="0,7,0,0" Margin="0" Opacity="0" Visibility="Collapsed" ToolTip="Renommer" Background="#00FFFFFF"/>
     <TextBlock x:Name="Trash" Grid.Column="5" Text="&#xE74D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12.5" Foreground="#7E7E8A"
-               Width="28" Height="28" TextAlignment="Center" Padding="0,7,0,0" Margin="0" Opacity="0" ToolTip="Supprimer" Background="#00FFFFFF"/>
+               Width="28" Height="28" TextAlignment="Center" Padding="0,7,0,0" Margin="0" Opacity="0" Visibility="Collapsed" ToolTip="Supprimer" Background="#00FFFFFF"/>
   </Grid>
 </Border>
 '@
@@ -428,12 +428,12 @@ function New-Row($a, $on) {
     $row.Add_MouseEnter({
         if ($this.Tag -ne (Get-Current)) { Fade-Bg $this '#10FFFFFF' }
         Set-Scale $this.FindName('Av') 1.08
-        foreach ($n in 'TagBtn', 'Pen', 'Trash') { $this.FindName($n).BeginAnimation([Windows.UIElement]::OpacityProperty, (Anim 1 150)) }
+        foreach ($n in 'TagBtn', 'Pen', 'Trash') { $e = $this.FindName($n); $e.Visibility = 'Visible'; $e.BeginAnimation([Windows.UIElement]::OpacityProperty, (Anim 1 150)) }
     })
     $row.Add_MouseLeave({
         if ($this.Tag -ne (Get-Current)) { Fade-Bg $this '#00FFFFFF' }
         Set-Scale $this.FindName('Av') 1
-        foreach ($n in 'TagBtn', 'Pen', 'Trash') { $this.FindName($n).BeginAnimation([Windows.UIElement]::OpacityProperty, (Anim 0 150)) }
+        foreach ($n in 'TagBtn', 'Pen', 'Trash') { $e = $this.FindName($n); $e.BeginAnimation([Windows.UIElement]::OpacityProperty, $null); $e.Opacity = 0; $e.Visibility = 'Collapsed' }
         $t = $this.FindName('Trash')
         $t.Text = [string][char]0xE74D; $t.Foreground = Br '#7E7E8A'; $t.ToolTip = 'Supprimer'
     })
@@ -717,10 +717,34 @@ public static class RsOffline
 
     public static bool Running { get { return chatL != null; } }
 
+    public static string OffFile;
+    public static bool Bot = true;
+    const string BotId = "5b7e2c41-9d3a-4f6e-8c12-7a0e4d9b3f61";
+    const string BotJid = BotId + "@eu1.pvp.net";
+    const string BotName = "Ethone";
+
     public static void SetStatus(string s)
     {
+        if (s == Status) return;
         Status = s;
-        lock (conns) foreach (var c in conns) c.Resend();
+        try { if (OffFile != null) { if (s == "chat") File.Delete(OffFile); else File.WriteAllText(OffFile, "1"); } } catch { }
+        lock (conns) foreach (var c in conns) { c.Resend(); c.Say(StatusText()); }
+    }
+
+    static string StatusText()
+    {
+        if (Status == "offline") return "Hors ligne. Écris « on » pour revenir.";
+        if (Status == "mobile") return "Sur mobile. Écris « on » ou « off ».";
+        return "En ligne. Écris « off » pour disparaître.";
+    }
+
+    static string Command(string body)
+    {
+        var b = body.Trim().ToLowerInvariant().Replace("-", " ");
+        if (b == "online" || b == "en ligne" || b == "on" || b == "visible") return "chat";
+        if (b == "offline" || b == "hors ligne" || b == "off" || b == "invisible") return "offline";
+        if (b == "mobile") return "mobile";
+        return null;
     }
 
     static void Spawn(ThreadStart f) { new Thread(f) { IsBackground = true }.Start(); }
@@ -832,7 +856,72 @@ public static class RsOffline
         public SslStream In, Out;
         public TcpClient A, B;
         public string LastPresence;
+        bool botAdded, boundary = true;
+        readonly List<string> queue = new List<string>();
         readonly object wl = new object();
+        static readonly System.Text.RegularExpressions.Regex stanzaEnd = new System.Text.RegularExpressions.Regex(@"(</iq>|</presence>|</message>|<(iq|presence|message)\b[^<>]*/>)\s*$");
+
+        void ToClient(string stanza)
+        {
+            lock (wl)
+            {
+                if (boundary) { var b = Encoding.UTF8.GetBytes(stanza); In.Write(b, 0, b.Length); In.Flush(); }
+                else queue.Add(stanza);
+            }
+        }
+
+        void FromServer(byte[] b, int n, string raw)
+        {
+            lock (wl)
+            {
+                In.Write(b, 0, n);
+                boundary = stanzaEnd.IsMatch(raw);
+                if (boundary && queue.Count > 0)
+                {
+                    foreach (var q in queue) { var qb = Encoding.UTF8.GetBytes(q); In.Write(qb, 0, qb.Length); }
+                    queue.Clear();
+                }
+                In.Flush();
+            }
+        }
+
+        public void Say(string msg)
+        {
+            if (!botAdded) return;
+            var stamp = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff");
+            try { ToClient("<message from='" + BotJid + "/RC-RiotSwitch' stamp='" + stamp + "' id='rs-" + Guid.NewGuid() + "' type='chat'><body>" + System.Security.SecurityElement.Escape(msg) + "</body></message>"); } catch { }
+        }
+
+        void AddBot(string raw, byte[] buf, int n)
+        {
+            const string roster = "<query xmlns='jabber:iq:riotgames:roster'>";
+            var at = raw.IndexOf(roster, StringComparison.Ordinal) + roster.Length;
+            var item = Encoding.UTF8.GetBytes("<item jid='" + BotJid + "' subscription='both' puuid='" + BotId + "'><state>online</state>" +
+                "<id name='" + BotName + "' tagline='ETH'/><platforms><riot name='" + BotName + "' tagline='ETH'/></platforms></item>");
+            var outb = new byte[n + item.Length];
+            Buffer.BlockCopy(buf, 0, outb, 0, at);
+            Buffer.BlockCopy(item, 0, outb, at, item.Length);
+            Buffer.BlockCopy(buf, at, outb, at + item.Length, n - at);
+            lock (wl) boundary = false;
+            botAdded = true;
+            var t = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+            var lol = System.Security.SecurityElement.Escape("{\"championId\":\"\",\"gameStatus\":\"outOfGame\",\"level\":\"999\",\"profileIcon\":\"29\",\"puuid\":\"" + BotId + "\",\"rankedLeagueDivision\":\"I\",\"rankedLeagueQueue\":\"RANKED_SOLO_5x5\",\"rankedLeagueTier\":\"CHALLENGER\",\"rankedPrevSeasonTier\":\"CHALLENGER\",\"rankedPrevSeasonDivision\":\"I\",\"regalia\":\"{\\\"bannerType\\\":2,\\\"crestType\\\":1,\\\"selectedPrestigeCrest\\\":0}\"}");
+            ToClient("<presence from='" + BotJid + "/RC-RiotSwitch' id='rs-p'><games><keystone><st>chat</st><s.t>" + t + "</s.t><s.p>keystone</s.p></keystone><league_of_legends><st>chat</st><s.t>" + t + "</s.t><s.p>league_of_legends</s.p><s.r>EUW1</s.r><m>Challenger</m><p>" + lol + "</p></league_of_legends></games><show>chat</show><platform>riot</platform><status>Challenger</status></presence>");
+            Say(StatusText());
+            FromServer(outb, outb.Length, raw);
+            Log("contact Ethone ajouté à la liste");
+        }
+
+        void FromBot(string text)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(text, "<body>(.*?)</body>", System.Text.RegularExpressions.RegexOptions.Singleline);
+            if (!m.Success) return;
+            var body = WebUtility.HtmlDecode(m.Groups[1].Value);
+            var s = Command(body);
+            if (s == null) Say("Écris « on », « off » ou « mobile ».");
+            else if (s == Status) Say(StatusText());
+            else SetStatus(s);
+        }
 
         public void Pump(Stream from, Stream to, bool toServer)
         {
@@ -842,8 +931,16 @@ public static class RsOffline
                 int n;
                 while ((n = from.Read(buf, 0, buf.Length)) > 0)
                 {
+                    var raw = Encoding.GetEncoding(28591).GetString(buf, 0, n);
+                    if (!toServer)
+                    {
+                        if (Bot && !botAdded && raw.Contains("<query xmlns='jabber:iq:riotgames:roster'>")) AddBot(raw, buf, n);
+                        else FromServer(buf, n, raw);
+                        continue;
+                    }
                     var text = Encoding.UTF8.GetString(buf, 0, n);
-                    if (toServer && text.Contains("<presence"))
+                    if (text.Contains(BotId)) { if (text.Contains("<message")) FromBot(text); }
+                    else if (text.Contains("<presence"))
                     {
                         LastPresence = text;
                         var masked = Mask(text, Status);
@@ -917,20 +1014,23 @@ function Start-Relay($pfx) {
     if (-not ('RsOffline' -as [type])) { Add-Type -TypeDefinition $relayCs -ReferencedAssemblies System.Web.Extensions, System.Xml, System.Xml.Linq, System.Core, System.Security }
     [RsOffline]::LogPath = "$store\.relay.log"
     [RsOffline]::LocalHost = 'chat-local.ethone.dev'
+    [RsOffline]::OffFile = $offFile
     [RsOffline]::Status = $(if (Test-Offline) { 'offline' } else { 'chat' })
     [RsOffline]::Start([RsOffline]::LoadPfx($pfx, 'riotswitch'))
 }
 function Test-RelayLive { ('RsOffline' -as [type]) -and [RsOffline]::Running -and [bool](Get-Process RiotClientServices -ErrorAction SilentlyContinue) }
 
-$xOffTog.Add_MouseLeftButtonUp({
+$xOffTog.Add_MouseLeftButtonUp({ try { Switch-Offline } catch { Write-Log "Hors ligne: $($_.Exception.Message)"; Show-Error "Échec : $($_.Exception.Message)" } })
+function Switch-Offline {
     $on = -not (Test-Offline)
+    Write-Log "Hors ligne -> $on (relais actif=$(Test-RelayLive), occupé=$($script:busy), attente=$($script:pending))"
     if ($on -and -not (Test-RelayLive) -and -not (Get-ChatCert) -and -not (Get-Deceive)) { return }
     if ($on) { Set-Content $offFile 1 } else { Remove-Item $offFile -ErrorAction SilentlyContinue }
     Set-Toggle $on $true $xOffTog $xOffTogX
     if (Test-RelayLive) { [RsOffline]::SetStatus($(if ($on) { 'offline' } else { 'chat' })); return }
     if (Test-InGame) { Show-Error 'Ferme le jeu : le changement s''appliquera au prochain lancement.' }
     elseif ((Get-Process 'Riot Client', LeagueClient -ErrorAction SilentlyContinue) -and -not $script:busy -and -not $script:pending) { Close-RiotThen 'relaunch' $null }
-})
+}
 
 function Start-RiotProduct {
     $p = Get-Launch
