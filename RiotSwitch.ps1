@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '1.7.0'
+$version = '1.8.0'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $bc = New-Object Windows.Media.BrushConverter
@@ -1362,6 +1362,17 @@ Update-List
 Write-Log "Démarrage $version : $((Get-Accounts).Count) comptes dans $store (existe=$(Test-Path $store)) user=$env:USERNAME"
 $app.Add_DispatcherUnhandledException({ Write-Log "Crash évité: $($_.Exception)"; $_.Handled = $true; $script:busy = $false })
 Update-List
+$script:guardAt = [datetime]::MinValue
+$guard = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(3) }
+$guard.Add_Tick({
+    if (-not (Test-Offline) -or $script:busy -or $script:pending -or ((Get-Date) - $script:guardAt).TotalSeconds -lt 90) { return }
+    if (-not (Get-Process RiotClientServices -ErrorAction SilentlyContinue) -or (Get-Process Deceive -ErrorAction SilentlyContinue) -or (Test-RelayLive) -or (Test-InGame)) { return }
+    if (-not (Get-ChatCert)) { return }
+    $script:guardAt = Get-Date
+    Write-Log 'Riot lancé sans le relais alors que hors ligne est activé : relance en hors ligne'
+    Close-RiotThen 'relaunch' $null
+})
+$guard.Start()
 if ($Show) { Show-Window }
 [void]$app.Run()
 $tray.Dispose(); $mutex.ReleaseMutex()
