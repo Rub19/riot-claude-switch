@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '1.8.0'
+$version = '1.8.1'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $bc = New-Object Windows.Media.BrushConverter
@@ -719,6 +719,7 @@ public static class RsOffline
 
     public static string OffFile;
     public static bool Bot = true;
+    static bool greeted;
     const string BotId = "5b7e2c41-9d3a-4f6e-8c12-7a0e4d9b3f61";
     const string BotJid = BotId + "@eu1.pvp.net";
     const string BotName = "Ethone";
@@ -907,7 +908,7 @@ public static class RsOffline
             var t = DateTimeOffset.Now.ToUnixTimeMilliseconds();
             var lol = System.Security.SecurityElement.Escape("{\"championId\":\"\",\"gameStatus\":\"outOfGame\",\"level\":\"999\",\"profileIcon\":\"29\",\"puuid\":\"" + BotId + "\",\"rankedLeagueDivision\":\"I\",\"rankedLeagueQueue\":\"RANKED_SOLO_5x5\",\"rankedLeagueTier\":\"CHALLENGER\",\"rankedPrevSeasonTier\":\"CHALLENGER\",\"rankedPrevSeasonDivision\":\"I\",\"regalia\":\"{\\\"bannerType\\\":2,\\\"crestType\\\":1,\\\"selectedPrestigeCrest\\\":0}\"}");
             ToClient("<presence from='" + BotJid + "/RC-RiotSwitch' id='rs-p'><games><keystone><st>chat</st><s.t>" + t + "</s.t><s.p>keystone</s.p></keystone><league_of_legends><st>chat</st><s.t>" + t + "</s.t><s.p>league_of_legends</s.p><s.r>EUW1</s.r><m>Challenger</m><p>" + lol + "</p></league_of_legends></games><show>chat</show><platform>riot</platform><status>Challenger</status></presence>");
-            Say(StatusText());
+            if (!greeted) { greeted = true; Say(StatusText()); }
             FromServer(outb, outb.Length, raw);
             Log("contact Ethone ajouté à la liste");
         }
