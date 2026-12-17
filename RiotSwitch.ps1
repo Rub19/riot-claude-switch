@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '1.9.0'
+$version = '1.9.1'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $bc = New-Object Windows.Media.BrushConverter
@@ -153,7 +153,12 @@ function Save-Active {
         $known = if ($old) { Get-Claims "$store\$old" }
         if ($old -and (Test-Path -LiteralPath "$store\$old") -and -not ($sub -and $known -and $known.sub)) { $target = $old }
     }
-    if ($target) { Save-Into $target } else { Write-Log 'Session ouverte sur un compte non enregistré : aucun compte écrasé' }
+    if ($target) {
+        $was = Get-SessInfo "$store\$target"; $now = Get-SessInfo $data
+        if ($was.Split(' ')[1] -ne $now.Split(' ')[1]) { Write-Log "Reconnexion manuelle détectée sur « $target » ($was -> $now)" }
+        Save-Into $target
+        Write-Log "Sauvegarde de « $target » ($now)"
+    } else { Write-Log 'Session ouverte sur un compte non enregistré : aucun compte écrasé' }
 }
 function Sync-Current {
     $live = Find-AccountBySub (Get-LiveSub)
@@ -1075,17 +1080,36 @@ function Test-CanAct {
 
 $closeTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromMilliseconds(150) }
 $closeTimer.Add_Tick({
-    $gone = -not (Get-RiotProcs)
-    if ($gone -and -not $script:goneAt) { $script:goneAt = Get-Date }
+    $procs = Get-RiotProcs
+    if (-not $procs -and -not $script:goneAt) { $script:goneAt = Get-Date }
+    if ($procs -and -not $script:forced -and (Get-Date) -gt $script:forceAt) {
+        $script:forced = $true
+        Write-Log "Riot ne s'est pas fermé seul : fermeture forcée"
+        $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
     if (($script:goneAt -and ((Get-Date) - $script:goneAt).TotalMilliseconds -gt 450) -or (Get-Date) -gt $script:killDeadline) {
         $closeTimer.Stop()
         try { Complete-Step } catch { Write-Log "Complete-Step: $($_.Exception.Message)"; $script:busy = $false; Update-List; Show-Error "Échec : $($_.Exception.Message)" }
     }
 })
+function Request-RiotQuit {
+    if (-not (Get-Process RiotClientServices -ErrorAction SilentlyContinue)) { return $false }
+    try { $p = (Get-Content "$env:LOCALAPPDATA\Riot Games\Riot Client\Config\lockfile" -Raw -ErrorAction Stop).Split(':') } catch { return $false }
+    $code = & curl.exe -s -k --max-time 3 -o NUL -w '%{http_code}' -X POST -u "riot:$($p[3])" "https://127.0.0.1:$($p[2])/process-control/v1/process/quit" 2>$null
+    Write-Log "Fermeture propre de Riot demandée : $code"
+    $code -match '^2'
+}
+function Get-SessInfo($dir) {
+    $t = try { [IO.File]::ReadAllText("$dir\RiotGamesPrivateSettings.yaml") } catch { '' }
+    $sid = [regex]::Match($t, 'refresh_tokens_session_id: "([^"]{8})').Groups[1].Value
+    $wc = [regex]::Match($t, 'refresh_token_write_count: (\d+)').Groups[1].Value
+    "session $sid n°$wc"
+}
 function Close-RiotThen($mode, $target) {
     $script:busy = $true; $script:mode = $mode; $script:target = $target
-    Get-RiotProcs | Stop-Process -Force -ErrorAction SilentlyContinue
-    $script:goneAt = $null; $script:killDeadline = (Get-Date).AddSeconds(6)
+    $script:forced = -not (Request-RiotQuit)
+    Get-RiotProcs | Where-Object { $script:forced -or $_.Name -notin 'RiotClientServices', 'Riot Client' } | Stop-Process -Force -ErrorAction SilentlyContinue
+    $script:goneAt = $null; $script:forceAt = (Get-Date).AddSeconds(10); $script:killDeadline = (Get-Date).AddSeconds(14)
     $closeTimer.Start()
 }
 
@@ -1100,6 +1124,7 @@ function Complete-Step {
     if ($script:mode -eq 'switch') {
         Copy-Item -LiteralPath "$store\$script:target" $data -Recurse -ErrorAction Stop
         Set-Content $cur $script:target
+        Write-Log "Bascule vers « $script:target » ($(Get-SessInfo $data))"
         Start-RiotProduct
         $script:busy = $false
         Update-List
