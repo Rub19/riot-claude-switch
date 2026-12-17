@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '1.8.1'
+$version = '1.9.0'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $bc = New-Object Windows.Media.BrushConverter
@@ -698,6 +698,7 @@ public static class RsOffline
     public static void Start(X509Certificate2 certificate)
     {
         Stop();
+        greeted = false;
         cert = certificate;
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         chatL = new TcpListener(IPAddress.Loopback, 0); chatL.Start(); ChatPort = ((IPEndPoint)chatL.LocalEndpoint).Port;
@@ -729,7 +730,7 @@ public static class RsOffline
         if (s == Status) return;
         Status = s;
         try { if (OffFile != null) { if (s == "chat") File.Delete(OffFile); else File.WriteAllText(OffFile, "1"); } } catch { }
-        lock (conns) foreach (var c in conns) { c.Resend(); c.Say(StatusText()); }
+        lock (conns) foreach (var c in conns) { c.Resend(); if (s != "chat") c.Say(StatusText()); }
     }
 
     static string StatusText()
@@ -889,6 +890,7 @@ public static class RsOffline
         public void Say(string msg)
         {
             if (!botAdded) return;
+            Log("Ethone dit: " + msg);
             var stamp = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff");
             try { ToClient("<message from='" + BotJid + "/RC-RiotSwitch' stamp='" + stamp + "' id='rs-" + Guid.NewGuid() + "' type='chat'><body>" + System.Security.SecurityElement.Escape(msg) + "</body></message>"); } catch { }
         }
@@ -908,7 +910,7 @@ public static class RsOffline
             var t = DateTimeOffset.Now.ToUnixTimeMilliseconds();
             var lol = System.Security.SecurityElement.Escape("{\"championId\":\"\",\"gameStatus\":\"outOfGame\",\"level\":\"999\",\"profileIcon\":\"29\",\"puuid\":\"" + BotId + "\",\"rankedLeagueDivision\":\"I\",\"rankedLeagueQueue\":\"RANKED_SOLO_5x5\",\"rankedLeagueTier\":\"CHALLENGER\",\"rankedPrevSeasonTier\":\"CHALLENGER\",\"rankedPrevSeasonDivision\":\"I\",\"regalia\":\"{\\\"bannerType\\\":2,\\\"crestType\\\":1,\\\"selectedPrestigeCrest\\\":0}\"}");
             ToClient("<presence from='" + BotJid + "/RC-RiotSwitch' id='rs-p'><games><keystone><st>chat</st><s.t>" + t + "</s.t><s.p>keystone</s.p></keystone><league_of_legends><st>chat</st><s.t>" + t + "</s.t><s.p>league_of_legends</s.p><s.r>EUW1</s.r><m>Challenger</m><p>" + lol + "</p></league_of_legends></games><show>chat</show><platform>riot</platform><status>Challenger</status></presence>");
-            if (!greeted) { greeted = true; Say(StatusText()); }
+            if (!greeted && Status != "chat") { greeted = true; Say(StatusText()); }
             FromServer(outb, outb.Length, raw);
             Log("contact Ethone ajouté à la liste");
         }
@@ -956,7 +958,15 @@ public static class RsOffline
             Close();
         }
 
-        public void Resend() { var p = LastPresence; if (p != null) try { Send(Out, Mask(p, Status)); } catch { } }
+        public void Resend()
+        {
+            var p = LastPresence;
+            if (p == null) return;
+            var m = Mask(p, Status);
+            var i = m.IndexOf("<show>");
+            Log("présence renvoyée: " + (i < 0 ? "?" : m.Substring(i, Math.Min(22, m.Length - i))));
+            try { Send(Out, m); } catch { }
+        }
 
         void Send(Stream s, string t) { var b = Encoding.UTF8.GetBytes(t); Send(s, b, b.Length); }
         void Send(Stream s, byte[] b, int n) { lock (wl) { s.Write(b, 0, n); s.Flush(); } }
@@ -1036,12 +1046,12 @@ function Switch-Offline {
 function Start-RiotProduct {
     $p = Get-Launch
     $arg = if ($p -eq 'riot_client') { '--launch-product=riot_client' } else { "--launch-product=$p --launch-patchline=live" }
-    $pfx = Get-ChatCert
-    if ($pfx) {
-        try { Start-Relay $pfx; Start-Process $rc "--client-config-url=`"http://127.0.0.1:$([RsOffline]::ConfigPort)`" $arg"; return }
-        catch { Write-Log "Relais: $($_.Exception.Message)" }
-    }
     if (Test-Offline) {
+        $pfx = Get-ChatCert
+        if ($pfx) {
+            try { Start-Relay $pfx; Start-Process $rc "--client-config-url=`"http://127.0.0.1:$([RsOffline]::ConfigPort)`" $arg"; return }
+            catch { Write-Log "Relais: $($_.Exception.Message)" }
+        }
         $exe = Get-Deceive
         if ($exe) {
             $dd = "$env:APPDATA\Deceive"; New-Item -ItemType Directory -Force $dd | Out-Null
@@ -1050,6 +1060,7 @@ function Start-RiotProduct {
             return
         }
     }
+    if ('RsOffline' -as [type]) { [RsOffline]::Stop() }
     Start-Process $rc $arg
 }
 
@@ -1084,6 +1095,7 @@ $hideTimer.Add_Tick({ $hideTimer.Stop(); Hide-Window })
 function Complete-Step {
     Save-Active
     if ($script:mode -eq 'relaunch') { Start-RiotProduct; $script:busy = $false; return }
+    if ($script:mode -eq 'switch' -and -not (Test-Path -LiteralPath "$store\$script:target\RiotGamesPrivateSettings.yaml")) { throw "le compte « $script:target » est introuvable" }
     Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
     if ($script:mode -eq 'switch') {
         Copy-Item -LiteralPath "$store\$script:target" $data -Recurse -ErrorAction Stop
@@ -1365,12 +1377,17 @@ $app.Add_DispatcherUnhandledException({ Write-Log "Crash évité: $($_.Exception
 Update-List
 $script:guardAt = [datetime]::MinValue
 $guard = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(3) }
+$script:guardPid = 0
 $guard.Add_Tick({
-    if (-not (Test-Offline) -or $script:busy -or $script:pending -or ((Get-Date) - $script:guardAt).TotalSeconds -lt 90) { return }
-    if (-not (Get-Process RiotClientServices -ErrorAction SilentlyContinue) -or (Get-Process Deceive -ErrorAction SilentlyContinue) -or (Test-RelayLive) -or (Test-InGame)) { return }
-    if (-not (Get-ChatCert)) { return }
+    if ($script:busy -or $script:pending -or ((Get-Date) - $script:guardAt).TotalSeconds -lt 90) { return }
+    $svc = Get-Process RiotClientServices -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $svc -or $svc.Id -eq $script:guardPid -or (Get-Process Deceive -ErrorAction SilentlyContinue) -or (Test-RelayLive) -or (Test-InGame)) { return }
+    $script:guardPid = $svc.Id
+    $deadRelay = (Get-CimInstance Win32_Process -Filter "ProcessId=$($svc.Id)" -ErrorAction SilentlyContinue).CommandLine -match 'client-config-url'
+    $wantOff = (Test-Offline) -and (Get-ChatCert)
+    if (-not $deadRelay -and -not $wantOff) { return }
     $script:guardAt = Get-Date
-    Write-Log 'Riot lancé sans le relais alors que hors ligne est activé : relance en hors ligne'
+    Write-Log $(if ($wantOff) { 'Riot lancé sans le relais alors que hors ligne est activé : relance en hors ligne' } else { 'Riot lancé par un ancien relais : relance normale' })
     Close-RiotThen 'relaunch' $null
 })
 $guard.Start()
