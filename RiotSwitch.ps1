@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '1.9.1'
+$version = '1.9.2'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $bc = New-Object Windows.Media.BrushConverter
@@ -735,7 +735,7 @@ public static class RsOffline
         if (s == Status) return;
         Status = s;
         try { if (OffFile != null) { if (s == "chat") File.Delete(OffFile); else File.WriteAllText(OffFile, "1"); } } catch { }
-        lock (conns) foreach (var c in conns) { c.Resend(); if (s != "chat") c.Say(StatusText()); }
+        lock (conns) foreach (var c in conns) { c.Resend(); c.BotPresence(); if (s != "chat") c.Say(StatusText()); }
     }
 
     static string StatusText()
@@ -900,6 +900,15 @@ public static class RsOffline
             try { ToClient("<message from='" + BotJid + "/RC-RiotSwitch' stamp='" + stamp + "' id='rs-" + Guid.NewGuid() + "' type='chat'><body>" + System.Security.SecurityElement.Escape(msg) + "</body></message>"); } catch { }
         }
 
+        public void BotPresence()
+        {
+            if (!botAdded) return;
+            var label = Status == "chat" ? "Tu es en ligne" : Status == "mobile" ? "Tu es sur mobile" : "Tu es hors ligne";
+            var t = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+            var lol = System.Security.SecurityElement.Escape("{\"championId\":\"\",\"gameStatus\":\"outOfGame\",\"level\":\"999\",\"profileIcon\":\"29\",\"puuid\":\"" + BotId + "\",\"rankedLeagueDivision\":\"I\",\"rankedLeagueQueue\":\"RANKED_SOLO_5x5\",\"rankedLeagueTier\":\"CHALLENGER\",\"rankedPrevSeasonTier\":\"CHALLENGER\",\"rankedPrevSeasonDivision\":\"I\",\"regalia\":\"{\\\"bannerType\\\":2,\\\"crestType\\\":1,\\\"selectedPrestigeCrest\\\":0}\"}");
+            ToClient("<presence from='" + BotJid + "/RC-RiotSwitch' id='rs-p'><games><keystone><st>chat</st><s.t>" + t + "</s.t><s.p>keystone</s.p></keystone><league_of_legends><st>chat</st><s.t>" + t + "</s.t><s.p>league_of_legends</s.p><s.r>EUW1</s.r><m>" + label + "</m><p>" + lol + "</p></league_of_legends></games><show>chat</show><platform>riot</platform><status>" + label + "</status></presence>");
+        }
+
         void AddBot(string raw, byte[] buf, int n)
         {
             const string roster = "<query xmlns='jabber:iq:riotgames:roster'>";
@@ -912,10 +921,8 @@ public static class RsOffline
             Buffer.BlockCopy(buf, at, outb, at + item.Length, n - at);
             lock (wl) boundary = false;
             botAdded = true;
-            var t = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-            var lol = System.Security.SecurityElement.Escape("{\"championId\":\"\",\"gameStatus\":\"outOfGame\",\"level\":\"999\",\"profileIcon\":\"29\",\"puuid\":\"" + BotId + "\",\"rankedLeagueDivision\":\"I\",\"rankedLeagueQueue\":\"RANKED_SOLO_5x5\",\"rankedLeagueTier\":\"CHALLENGER\",\"rankedPrevSeasonTier\":\"CHALLENGER\",\"rankedPrevSeasonDivision\":\"I\",\"regalia\":\"{\\\"bannerType\\\":2,\\\"crestType\\\":1,\\\"selectedPrestigeCrest\\\":0}\"}");
-            ToClient("<presence from='" + BotJid + "/RC-RiotSwitch' id='rs-p'><games><keystone><st>chat</st><s.t>" + t + "</s.t><s.p>keystone</s.p></keystone><league_of_legends><st>chat</st><s.t>" + t + "</s.t><s.p>league_of_legends</s.p><s.r>EUW1</s.r><m>Challenger</m><p>" + lol + "</p></league_of_legends></games><show>chat</show><platform>riot</platform><status>Challenger</status></presence>");
-            if (!greeted && Status != "chat") { greeted = true; Say(StatusText()); }
+            BotPresence();
+            if (!greeted && Status != "chat") { greeted = true; var me = this; Spawn(() => { Thread.Sleep(8000); me.Say(StatusText()); }); }
             FromServer(outb, outb.Length, raw);
             Log("contact Ethone ajouté à la liste");
         }
