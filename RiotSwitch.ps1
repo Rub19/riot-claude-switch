@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '1.9.2'
+$version = '1.9.3'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $bc = New-Object Windows.Media.BrushConverter
@@ -935,7 +935,7 @@ public static class RsOffline
             var s = Command(body);
             if (s == null) Say("Écris « on », « off » ou « mobile ».");
             else if (s == Status) Say(StatusText());
-            else SetStatus(s);
+            else { Log("statut changé par un message à Ethone : " + s); SetStatus(s); }
         }
 
         public void Pump(Stream from, Stream to, bool toServer)
@@ -1410,10 +1410,14 @@ Update-List
 $script:guardAt = [datetime]::MinValue
 $guard = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(3) }
 $script:guardPid = 0
+$script:shownOff = $null
 $guard.Add_Tick({
+    $off = Test-Offline
+    if ($off -ne $script:shownOff) { $script:shownOff = $off; Set-Toggle $off $win.IsVisible $xOffTog $xOffTogX }
     if ($script:busy -or $script:pending -or ((Get-Date) - $script:guardAt).TotalSeconds -lt 90) { return }
     $svc = Get-Process RiotClientServices -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $svc -or $svc.Id -eq $script:guardPid -or (Get-Process Deceive -ErrorAction SilentlyContinue) -or (Test-RelayLive) -or (Test-InGame)) { return }
+    if (((Get-Date) - $svc.StartTime).TotalSeconds -lt 20) { return }
     $script:guardPid = $svc.Id
     $deadRelay = (Get-CimInstance Win32_Process -Filter "ProcessId=$($svc.Id)" -ErrorAction SilentlyContinue).CommandLine -match 'client-config-url'
     $wantOff = (Test-Offline) -and (Get-ChatCert)
