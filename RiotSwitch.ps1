@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '1.9.3'
+$version = '1.9.4'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $bc = New-Object Windows.Media.BrushConverter
@@ -125,6 +125,7 @@ function Save-Into($n) {
     Copy-Item -LiteralPath $data $tmp -Recurse -ErrorAction Stop
     Remove-Item -LiteralPath "$store\$n" -Recurse -Force -ErrorAction SilentlyContinue
     Move-Item -LiteralPath $tmp "$store\$n" -ErrorAction Stop
+    Remove-Item -LiteralPath "$store\$n\.relogin" -ErrorAction SilentlyContinue
     Set-Content $cur $n
 }
 function Get-Claims($dir) {
@@ -180,7 +181,8 @@ function Set-Tag($a, $t, $f = $tagFile) {
     [IO.File]::WriteAllText($f, ($h | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
 }
 function Get-Ago($a) {
-    $m = ((Get-Date) - (Get-Item -LiteralPath "$store\$a").LastWriteTime).TotalMinutes
+    $y = "$store\$a\RiotGamesPrivateSettings.yaml"
+    $m = ((Get-Date) - (Get-Item -LiteralPath $(if (Test-Path -LiteralPath $y) { $y } else { "$store\$a" })).LastWriteTime).TotalMinutes
     if ($m -lt 1) { 'À l''instant' } elseif ($m -lt 60) { "Il y a $([int]$m) min" } elseif ($m -lt 1440) { "Il y a $([int]($m / 60)) h" } else { "Il y a $([int]($m / 1440)) j" }
 }
 
@@ -457,6 +459,7 @@ function New-Row($a, $on) {
     $tb.Add_MouseLeftButtonUp({ $_.Handled = $true; Toggle-Picker $this.Tag })
     $rk = (Get-Tags $rankFile)[$a]
     if ($rk -and $rankColors.Contains($rk)) { $rr = $row.FindName('RankRun'); $rr.Text = "$rk · "; $rr.Foreground = Br $rankColors[$rk] }
+    if (Test-Path -LiteralPath "$store\$a\.relogin") { $rr = $row.FindName('RankRun'); $rr.Text = 'Reconnexion nécessaire · '; $rr.Foreground = Br '#FF6A76' }
     $pen.Add_MouseEnter({ $this.Foreground = Br '#E6E6EC' })
     $pen.Add_MouseLeave({ $this.Foreground = Br '#7E7E8A' })
     $pen.Add_MouseLeftButtonDown({ $_.Handled = $true })
@@ -1112,6 +1115,23 @@ function Get-SessInfo($dir) {
     $wc = [regex]::Match($t, 'refresh_token_write_count: (\d+)').Groups[1].Value
     "session $sid n°$wc"
 }
+$refuseTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(2) }
+$refuseTimer.Add_Tick({
+    if (((Get-Date) - $script:checkSince).TotalSeconds -gt 45) { $refuseTimer.Stop(); return }
+    $logs = Get-ChildItem "$env:LOCALAPPDATA\Riot Games\Riot Client\Logs" -Recurse -Filter '*_Riot Client.log' -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -ge $script:checkSince.AddSeconds(-2) }
+    foreach ($l in $logs) {
+        $hit = Select-String -LiteralPath $l.FullName -Pattern 'invalid_grant|Refreshing tokens in' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $hit) { continue }
+        $refuseTimer.Stop()
+        if ($hit.Line -match 'invalid_grant' -and (Test-Path -LiteralPath "$store\$script:checkAcct")) {
+            New-Item -ItemType File -Force -Path "$store\$script:checkAcct\.relogin" | Out-Null
+            Write-Log "Session de « $script:checkAcct » refusée par Riot : reconnexion nécessaire"
+            Update-List
+            Show-Error "Riot a refusé la session enregistrée de « $script:checkAcct ». Reconnecte-toi une fois avec « Rester connecté » coché, elle sera gardée."
+        }
+        return
+    }
+})
 function Close-RiotThen($mode, $target) {
     $script:busy = $true; $script:mode = $mode; $script:target = $target
     $script:forced = -not (Request-RiotQuit)
@@ -1131,8 +1151,10 @@ function Complete-Step {
     if ($script:mode -eq 'switch') {
         Copy-Item -LiteralPath "$store\$script:target" $data -Recurse -ErrorAction Stop
         Set-Content $cur $script:target
+        Remove-Item -LiteralPath "$data\.relogin" -ErrorAction SilentlyContinue
         Write-Log "Bascule vers « $script:target » ($(Get-SessInfo $data))"
         Start-RiotProduct
+        $script:checkAcct = $script:target; $script:checkSince = Get-Date; $refuseTimer.Start()
         $script:busy = $false
         Update-List
         $r = Find-Row $script:target
