@@ -1,40 +1,92 @@
-# Riot Switch
+<!-- ░░ HEADER ░░ -->
+<div align="center">
+  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:0d1117,50:38BDF8,100:0d1117&height=110&section=header" width="100%" />
 
-Petit widget Windows pour passer d’un compte Riot à l’autre en un clic (VALORANT, League of Legends, Riot Client).
+  <h1>Riot Switch</h1>
+  <p><strong>Widget Windows léger pour passer d'un compte Riot à l'autre en un clic</strong></p>
+
+  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&size=14&pause=1400&color=38BDF8&center=true&vCenter=true&width=460&lines=Switch+instantane+%3A+VALORANT+%26+LoL;Mode+hors+ligne+integre+%26+raccourci+Ctrl%2BAlt%2BR;Aucun+mot+de+passe+stocke" alt="Riot Switch" />
+
+  <br/><br/>
+
+  <p>
+    <a href="https://github.com/Rub19/riot-switch/releases">
+      <img src="https://img.shields.io/badge/Releases-Télécharger-0d1117?style=for-the-badge&logo=github&logoColor=38BDF8&labelColor=161b22" alt="Releases" />
+    </a>
+    <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0d1117?style=for-the-badge&logo=windows&logoColor=38BDF8&labelColor=161b22" alt="Windows" />
+    <img src="https://img.shields.io/badge/PowerShell-Widget%20Tray-0d1117?style=for-the-badge&logo=powershell&logoColor=38BDF8&labelColor=161b22" alt="PowerShell" />
+  </p>
+
+  <p>
+    <img src="https://skillicons.dev/icons?i=powershell,windows" alt="Stack" />
+  </p>
+</div>
+
+<br/>
 
 ## Installation et mise à jour
 
-Double-clique sur **Installer Riot Switch x.y.z.cmd**. C’est le même fichier pour installer et pour mettre à jour : il ferme l’ancienne version, la remplace et **garde tes comptes**. Si tu avais coupé « Lancer avec Windows », ça reste coupé.
+Double-clique sur `Installer Riot Switch x.y.z.cmd`. C'est le même fichier pour installer et pour mettre à jour : il ferme l'ancienne version, la remplace et **garde tes comptes**. Si tu avais coupé « Lancer avec Windows », le réglage est conservé.
 
-Ensuite, plus besoin de renvoyer le fichier : quand une nouvelle version sort, une bulle s’affiche et le widget montre **« Version x.y.z disponible — Installer »**. Un clic et c’est à jour.
+Ensuite, plus besoin de relancer un fichier manuellement : lorsqu'une nouvelle version sort, une bulle s'affiche et le widget propose **« Version x.y.z disponible — Installer »**. Un clic suffit.
 
-Riot Switch apparaît dans la zone de notification (à côté de l’heure). Tu le trouves aussi en tapant « Riot Switch » dans le menu Démarrer.
+Riot Switch apparaît dans la zone de notification (à côté de l'heure) et dans le menu Démarrer.
 
-> Windows peut afficher « Windows a protégé votre ordinateur » : clique sur **Informations complémentaires → Exécuter quand même**. Le code est lisible en ouvrant le fichier avec le Bloc-notes.
+> Windows peut afficher « Windows a protégé votre ordinateur » : clique sur **Informations complémentaires → Exécuter quand même**. Le code est entièrement lisible en ouvrant le fichier dans un éditeur de texte.
+
+<br/>
 
 ## Utilisation
 
-- **Clic sur l’icône** ou **Ctrl+Alt+R** depuis n’importe où : ouvre ou ferme le widget.
-- **+** : tape un nom (ou laisse vide pour prendre ton pseudo Riot), Entrée. Le Riot Client s’ouvre déconnecté : connecte-toi avec **« Rester connecté »** coché, le compte est ajouté automatiquement.
-- **Clic sur un compte** : bascule dessus (ou touches **1 à 9**).
-- Au survol d’un compte : **étiquette** pour choisir un tag (Main, Smurf, Alt) et un rang (Iron → Radiant), **crayon** pour renommer, **corbeille** (deux clics) pour supprimer. Reclique sur un tag ou un rang pour l’enlever.
-- **Ouvrir ensuite** : ce qui se lance après une bascule (Client, VALORANT ou LoL).
-- **Lancer avec Windows** : active ou coupe le démarrage automatique.
-- **Apparaître hors ligne** : tes amis te voient hors ligne, mais tu gardes ta liste d’amis, les messages, le groupe et le chat en partie. Ça se change à tout moment, même en pleine partie. Le choix est gardé : tant que l’interrupteur reste activé, tu restes hors ligne aux prochains démarrages, même si tu lances le jeu sans passer par le widget (il le relance en hors ligne). Clique sur le compte actif pour lancer le jeu. Riot Switch fait passer le chat par un petit relais sur ton PC (même principe que [Deceive](https://github.com/molenzwiebel/Deceive)) ; si le relais n’est pas disponible, il utilise Deceive. Un contact **Ethone** apparaît dans ta liste d’amis : il te prévient de ton statut, et tu peux lui écrire « on », « off » ou « mobile » pour changer depuis le jeu.
-- **Échap** ferme le widget, le bouton ⏻ quitte l’app.
+| Action | Contrôle / Comportement |
+| :--- | :--- |
+| Ouvrir / fermer le widget | Clic sur l'icône tray ou `Ctrl+Alt+R` depuis n'importe où (`Échap` pour fermer, `⏻` pour quitter) |
+| Ajouter un compte | Bouton **+** → saisis un nom (ou Entrée pour garder ton pseudo Riot), puis connecte-toi au Riot Client avec **« Rester connecté »** coché |
+| Basculer de compte | Clic sur un compte ou touches **1 à 9** *(bascule refusée pendant une partie en cours)* |
+| Personnaliser un compte | Au survol : **étiquette** (Main, Smurf, Alt + rang Iron → Radiant), **crayon** (renommer), **corbeille** (double clic pour supprimer) |
+| Ouvrir ensuite | Choix automatique de ce qui se lance après une bascule : Client, VALORANT ou League of Legends |
+| Lancer avec Windows | Active ou coupe le démarrage automatique |
 
-La bascule est refusée pendant une partie en cours.
+### Mode « Apparaître hors ligne »
 
-## Comment ça marche
+Tes amis te voient hors ligne tout en conservant ta liste d'amis, les messages, le groupe et le chat en partie. L'option est activable à tout moment, même en pleine partie, et mémorisée aux démarrages suivants (même si tu lances le jeu sans passer par le widget).
 
-Aucun mot de passe n’est demandé ni stocké. Riot Switch copie la session « Rester connecté » du Riot Client (`%LOCALAPPDATA%\Riot Games\Riot Client\Data`) dans `%APPDATA%\RiotSwitch\<nom du compte>`, puis la remet en place quand tu choisis ce compte. Chaque session est reconnue par l’identifiant du compte Riot : si tu changes de compte directement dans le Riot Client, Riot Switch ne l’écrase plus sur un autre.
+Riot Switch fait passer le chat par un petit relais local sur ton PC (même principe que [Deceive](https://github.com/molenzwiebel/Deceive) ; s'il est indisponible, Deceive est utilisé en secours). Un contact **Ethone** apparaît dans ta liste d'amis : il indique ton statut et accepte les messages `on`, `off` ou `mobile` pour changer d'état directement depuis le jeu.
 
-Ces copies donnent accès à tes comptes, comme le Riot Client lui-même : ne partage jamais le dossier `%APPDATA%\RiotSwitch`.
+<br/>
+
+## Fonctionnement et sécurité
+
+Aucun mot de passe n'est demandé ni stocké. Riot Switch copie la session « Rester connecté » du Riot Client (`%LOCALAPPDATA%\Riot Games\Riot Client\Data`) dans `%APPDATA%\RiotSwitch\<nom du compte>`, puis la remet en place lors de la bascule.
+
+Chaque session est reconnue par l'identifiant du compte Riot : si tu changes de compte directement dans le Riot Client, Riot Switch ne l'écrase pas sur un autre profil.
+
+> Ces copies donnent accès à tes comptes au même titre que le Riot Client : **ne partage jamais** le dossier `%APPDATA%\RiotSwitch`.
+
+<br/>
+
+## Structure du dépôt
+
+| Fichier | Rôle |
+| :--- | :--- |
+| `RiotSwitch.ps1` | Application principale et interface widget |
+| `install.ps1` | Script d'installation utilisateur |
+| `build.ps1` | Packaging de l'installeur |
+| `cert.ps1` | Gestion du certificat local |
+| `release.ps1` | Automatisation des releases |
+
+<br/>
 
 ## Désinstallation
 
-Paramètres Windows → Applications → **Riot Switch** → Désinstaller. Tes comptes restent dans `%APPDATA%\RiotSwitch` : supprime ce dossier pour tout effacer.
+Paramètres Windows → Applications → **Riot Switch** → Désinstaller. Tes comptes restent dans `%APPDATA%\RiotSwitch` (supprime ce dossier pour tout effacer).
 
 ---
 
-Riot Switch n’est ni affilié ni approuvé par Riot Games. VALORANT, League of Legends et Riot Games sont des marques de Riot Games, Inc.
+*Riot Switch n'est ni affilié ni approuvé par Riot Games. VALORANT, League of Legends et Riot Games sont des marques de Riot Games, Inc.*
+
+<!-- ░░ FOOTER ░░ -->
+<div align="center">
+  <br/>
+  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:0d1117,50:38BDF8,100:0d1117&height=80&section=footer" width="100%" />
+</div>
