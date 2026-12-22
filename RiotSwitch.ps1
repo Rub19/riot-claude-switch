@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '1.9.4'
+$version = '2.0.0'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $bc = New-Object Windows.Media.BrushConverter
@@ -12,6 +12,7 @@ function Ease($kind = 'Cubic', $mode = 'EaseOut') {
 function Anim($to, $ms, $from = $null, $delay = 0, $ease = (Ease)) {
     $a = New-Object Windows.Media.Animation.DoubleAnimation
     $a.To = [double]$to; if ($null -ne $from) { $a.From = [double]$from }
+    if (-not [Windows.SystemParameters]::ClientAreaAnimation) { $ms = 1; $delay = 0 }
     $a.Duration = Ms $ms; $a.BeginTime = [TimeSpan]::FromMilliseconds($delay); $a.EasingFunction = $ease
     $a
 }
@@ -103,6 +104,7 @@ $rc = try { (Get-Content "$env:ProgramData\Riot Games\RiotClientInstalls.json" -
 $rcOk = $rc -and (Test-Path $rc)
 New-Item -ItemType Directory -Force $store | Out-Null
 
+foreach ($f in "$store\.log", "$store\.relay.log") { if ((Test-Path $f) -and (Get-Item $f -Force).Length -gt 500KB) { $l = Get-Content $f -Encoding UTF8 -Tail 1500; [IO.File]::WriteAllLines($f, [string[]]$l) } }
 function Write-Log($m) { try { [IO.File]::AppendAllText("$store\.log", "$(Get-Date -Format s) $m`r`n") } catch { } }
 $script:lastAccounts = @()
 function Get-Accounts {
@@ -115,7 +117,9 @@ function Get-Accounts {
     , $script:lastAccounts
 }
 function Get-Current { if (Test-Path $cur) { (Get-Content $cur -Raw).Trim() } }
-function Get-Launch { if (Test-Path $launchFile) { (Get-Content $launchFile -Raw).Trim() } else { 'riot_client' } }
+function Get-GlobalLaunch { if (Test-Path $launchFile) { (Get-Content $launchFile -Raw).Trim() } else { 'riot_client' } }
+function Get-Launch { $c = Get-Current; $g = if ($c) { (Get-Tags $gameFile)[$c] }; if ($g) { $g } else { Get-GlobalLaunch } }
+function Get-LaunchArgs { $p = Get-Launch; if ($p -eq 'riot_client') { '--launch-product=riot_client' } else { "--launch-product=$p --launch-patchline=live" } }
 function Test-Session { (Test-Path "$data\RiotGamesPrivateSettings.yaml") -and (Select-String "$data\RiotGamesPrivateSettings.yaml" -Pattern 'ssid|^\s+refresh_token:\s*"' -Quiet) }
 function Test-InGame { [bool](Get-Process VALORANT-Win64-Shipping, 'League of Legends' -ErrorAction SilentlyContinue) }
 function Get-RiotProcs { Get-Process RiotClientServices, 'Riot Client', RiotClientCrashHandler, LeagueClient*, VALORANT*, Deceive -ErrorAction SilentlyContinue }
@@ -123,8 +127,12 @@ function Save-Into($n) {
     $tmp = "$store\.tmp"
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     Copy-Item -LiteralPath $data $tmp -Recurse -ErrorAction Stop
-    Remove-Item -LiteralPath "$store\$n" -Recurse -Force -ErrorAction SilentlyContinue
-    Move-Item -LiteralPath $tmp "$store\$n" -ErrorAction Stop
+    $old = "$store\.ancien~$n"
+    Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath "$store\$n") { Move-Item -LiteralPath "$store\$n" $old -ErrorAction Stop }
+    try { Move-Item -LiteralPath $tmp "$store\$n" -ErrorAction Stop }
+    catch { if (Test-Path -LiteralPath $old) { Move-Item -LiteralPath $old "$store\$n" }; throw }
+    Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath "$store\$n\.relogin" -ErrorAction SilentlyContinue
     Set-Content $cur $n
 }
@@ -156,6 +164,7 @@ function Save-Active {
     }
     if ($target) {
         $was = Get-SessInfo "$store\$target"; $now = Get-SessInfo $data
+        if ($was -eq $now -and $now -match 'session \S{8}') { Set-Content $cur $target; return }
         if ($was.Split(' ')[1] -ne $now.Split(' ')[1]) { Write-Log "Reconnexion manuelle détectée sur « $target » ($was -> $now)" }
         Save-Into $target
         Write-Log "Sauvegarde de « $target » ($now)"
@@ -166,10 +175,12 @@ function Sync-Current {
     if ($live -and $live -ne (Get-Current)) { Set-Content $cur $live }
 }
 
+$gameFile = "$store\.jeux.json"
 $tagFile = "$store\.tags.json"
 $rankFile = "$store\.ranks.json"
 $tagColors = [ordered]@{ Main = '#FF6A76'; Smurf = '#7AA2FF'; Alt = '#C29BFF' }
 $rankColors = [ordered]@{ Iron = '#9A9AA2'; Bronze = '#C08552'; Silver = '#C9D1D6'; Gold = '#E8C252'; Platinum = '#4CC3C7'; Diamond = '#C688F2'; Ascendant = '#3FCB7E'; Immortal = '#F0566E'; Radiant = '#FFE29A' }
+$kindFiles = @{ tag = $tagFile; rank = $rankFile; game = $gameFile }
 function Get-Tags($f = $tagFile) {
     $h = @{}
     try { if (Test-Path $f) { (Get-Content $f -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $h[$_.Name] = $_.Value } } } catch { }
@@ -183,29 +194,29 @@ function Set-Tag($a, $t, $f = $tagFile) {
 function Get-Ago($a) {
     $y = "$store\$a\RiotGamesPrivateSettings.yaml"
     $m = ((Get-Date) - (Get-Item -LiteralPath $(if (Test-Path -LiteralPath $y) { $y } else { "$store\$a" })).LastWriteTime).TotalMinutes
-    if ($m -lt 1) { 'À l''instant' } elseif ($m -lt 60) { "Il y a $([int]$m) min" } elseif ($m -lt 1440) { "Il y a $([int]($m / 60)) h" } else { "Il y a $([int]($m / 1440)) j" }
+    if ($m -lt 1) { 'À l''instant' } elseif ($m -lt 60) { "Il y a $([Math]::Floor($m)) min" } elseif ($m -lt 1440) { "Il y a $([Math]::Floor($m / 60)) h" } else { "Il y a $([Math]::Floor($m / 1440)) j" }
 }
 
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent" ShowInTaskbar="False" Topmost="True"
-        ResizeMode="NoResize" SizeToContent="Height" Width="324" UseLayoutRounding="True"
+        ResizeMode="NoResize" SizeToContent="Height" Width="372" UseLayoutRounding="True"
         FontFamily="Segoe UI Variable Text, Segoe UI" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
     <Style TargetType="ToolTip">
       <Setter Property="OverridesDefaultStyle" Value="True"/><Setter Property="HasDropShadow" Value="False"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="ToolTip">
-          <Border Background="#F21E1E25" BorderBrush="#24FFFFFF" BorderThickness="1" CornerRadius="7" Padding="9,4" Margin="2">
-            <ContentPresenter TextElement.Foreground="#E6E6EC" TextElement.FontSize="11.5" TextElement.FontFamily="Segoe UI Variable Text, Segoe UI"/>
+          <Border Background="#FF2A2A32" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="7" Padding="9,5" Margin="2">
+            <ContentPresenter TextElement.Foreground="#ECECF1" TextElement.FontSize="11.5" TextElement.FontFamily="Segoe UI Variable Text, Segoe UI"/>
           </Border>
         </ControlTemplate>
       </Setter.Value></Setter>
     </Style>
     <Style x:Key="IconBtn" TargetType="Button">
-      <Setter Property="Width" Value="30"/><Setter Property="Height" Value="30"/>
-      <Setter Property="Foreground" Value="#8E8E9A"/><Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/><Setter Property="FontSize" Value="12"/>
+      <Setter Property="Width" Value="32"/><Setter Property="Height" Value="32"/>
+      <Setter Property="Foreground" Value="#9C9CA8"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/><Setter Property="FontSize" Value="13"/>
       <Setter Property="Focusable" Value="False"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="Button">
@@ -214,130 +225,141 @@ function Get-Ago($a) {
           </Border>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="B" Property="Background" Value="#1AFFFFFF"/><Setter Property="Foreground" Value="#FFFFFF"/>
+              <Setter TargetName="B" Property="Background" Value="#14FFFFFF"/><Setter Property="Foreground" Value="#FFFFFF"/>
             </Trigger>
-            <Trigger Property="IsPressed" Value="True">
-              <Setter TargetName="B" Property="Background" Value="#10FFFFFF"/>
-            </Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#0AFFFFFF"/></Trigger>
           </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="6"/><Setter Property="MinWidth" Value="6"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="ScrollBar">
+          <Track x:Name="PART_Track" IsDirectionReversed="True">
+            <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border CornerRadius="2" Background="#3AFFFFFF" Margin="2,0,0,0"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+          </Track>
         </ControlTemplate>
       </Setter.Value></Setter>
     </Style>
   </Window.Resources>
   <Grid Margin="16">
-    <Border x:Name="Card" CornerRadius="16" BorderBrush="#1CFFFFFF" BorderThickness="1" RenderTransformOrigin="1,1">
-      <Border.Background>
-        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FD1E1E25" Offset="0"/><GradientStop Color="#FD121216" Offset="1"/></LinearGradientBrush>
-      </Border.Background>
-      <Border.Effect><DropShadowEffect BlurRadius="26" ShadowDepth="4" Opacity="0.6" Color="#000000"/></Border.Effect>
+    <Border x:Name="Card" CornerRadius="18" Background="#FF17171B" BorderBrush="#1FFFFFFF" BorderThickness="1" RenderTransformOrigin="1,1">
+      <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="4" Opacity="0.5" Color="#000000"/></Border.Effect>
       <Border.RenderTransform>
         <TransformGroup><ScaleTransform x:Name="Zoom"/><TranslateTransform x:Name="Slide"/></TransformGroup>
       </Border.RenderTransform>
-      <StackPanel Margin="12,12,12,10">
-        <Border Height="1" Margin="56,-12,56,11">
-          <Border.Background>
-            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#00FF4655" Offset="0"/><GradientStop Color="#B0FF4655" Offset="0.5"/><GradientStop Color="#00FF4655" Offset="1"/></LinearGradientBrush>
-          </Border.Background>
-        </Border>
-        <Grid Margin="2,0,0,10">
+      <StackPanel Margin="12,10,12,12">
+        <Grid Margin="4,0,0,10">
           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <ContentControl x:Name="Logo" Width="34" Height="34" Focusable="False">
-            <ContentControl.Effect><DropShadowEffect BlurRadius="14" ShadowDepth="0" Opacity="0.45" Color="#FF4655"/></ContentControl.Effect>
-          </ContentControl>
-          <StackPanel Grid.Column="1" Margin="11,0,0,0" VerticalAlignment="Center">
-            <TextBlock Text="Riot Switch" FontSize="14.5" FontWeight="SemiBold" Foreground="#F2F2F6"/>
-            <TextBlock x:Name="Sub" FontSize="11" Foreground="#7E7E8A" Margin="0,1,0,0"/>
+          <ContentControl x:Name="Logo" Width="24" Height="24" Focusable="False"/>
+          <StackPanel Grid.Column="1" Margin="10,0,0,0" Orientation="Horizontal" VerticalAlignment="Center">
+            <TextBlock Text="Riot Switch" FontSize="13.5" FontWeight="SemiBold" Foreground="#F4F4F6"/>
+            <TextBlock x:Name="Sub" FontSize="12" Foreground="#8A8A96" Margin="8,1,0,0"/>
           </StackPanel>
           <Button x:Name="Plus" Grid.Column="2" Style="{StaticResource IconBtn}" ToolTip="Ajouter un compte">
             <TextBlock Text="&#xE710;" RenderTransformOrigin="0.5,0.5">
               <TextBlock.RenderTransform><RotateTransform x:Name="PlusRot"/></TextBlock.RenderTransform>
             </TextBlock>
           </Button>
-          <Button x:Name="Quit" Grid.Column="3" Style="{StaticResource IconBtn}" Content="&#xE7E8;" ToolTip="Quitter Riot Switch" Margin="2,0,0,0"/>
+          <Button x:Name="Quit" Grid.Column="3" Style="{StaticResource IconBtn}" Content="&#xE7E8;" ToolTip="Quitter Riot Switch"/>
         </Grid>
-        <Border Height="1" Background="#12FFFFFF" Margin="0,0,0,8"/>
-        <StackPanel x:Name="Empty" Margin="0,16,0,16" HorizontalAlignment="Center">
-          <Grid Width="52" Height="52" HorizontalAlignment="Center">
-            <Grid.RenderTransform><TranslateTransform x:Name="Float"/></Grid.RenderTransform>
-            <Ellipse Fill="#0DFFFFFF" Stroke="#14FFFFFF" StrokeThickness="1"/>
-            <TextBlock Text="&#xE77B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="20" Foreground="#6A6A76" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-          </Grid>
-          <TextBlock Text="Aucun compte" FontSize="13" FontWeight="SemiBold" Foreground="#D2D2DA" HorizontalAlignment="Center" Margin="0,10,0,2"/>
-          <TextBlock Text="Ajoute ton premier compte avec +" FontSize="11.5" Foreground="#7E7E8A" HorizontalAlignment="Center"/>
-        </StackPanel>
-        <StackPanel x:Name="List"/>
-        <Border x:Name="AddBox" CornerRadius="11" Background="#10FFFFFF" BorderBrush="#99FF4655" BorderThickness="1" Height="42" Padding="12,0" Margin="0,4,0,2" Visibility="Collapsed" ClipToBounds="True">
+        <Border x:Name="AddBox" CornerRadius="10" Background="#FF202027" BorderBrush="#FFFF4655" BorderThickness="1" Height="42" Padding="12,0,5,0" Margin="0,0,0,10" Visibility="Collapsed" ClipToBounds="True">
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <TextBlock x:Name="Ph" Text="Nom (vide = pseudo Riot)" Foreground="#6A6A76" FontSize="13" VerticalAlignment="Center" IsHitTestVisible="False"/>
-            <TextBox x:Name="NameBox" Background="Transparent" BorderThickness="0" Foreground="#F2F2F6" CaretBrush="#FF4655" FontSize="13" VerticalAlignment="Center" Padding="-2,0,0,0"/>
-            <Border Grid.Column="1" CornerRadius="5" Background="#14FFFFFF" Padding="6,1" VerticalAlignment="Center">
-              <TextBlock Text="Entrée" FontSize="10.5" Foreground="#8E8E9A"/>
+            <TextBlock x:Name="Ph" Text="Nom (vide = pseudo Riot)" Foreground="#8A8A96" FontSize="13" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <TextBox x:Name="NameBox" Background="Transparent" BorderThickness="0" Foreground="#F4F4F6" CaretBrush="#FF4655" FontSize="13" VerticalAlignment="Center" Padding="-2,0,0,0" MaxLength="40"/>
+            <Border x:Name="AddGo" Grid.Column="1" CornerRadius="7" Background="#FFD9303F" Padding="12,5,12,6" VerticalAlignment="Center" Cursor="Hand">
+              <TextBlock Text="Ajouter" FontSize="12" FontWeight="SemiBold" Foreground="White"/>
             </Border>
           </Grid>
         </Border>
-        <Border x:Name="Pending" CornerRadius="11" Background="#12FF4655" BorderBrush="#30FF4655" BorderThickness="1" Padding="12,10" Margin="0,4,0,2" Visibility="Collapsed">
+        <Border x:Name="Pending" CornerRadius="12" Background="#FF202027" Padding="14,12" Margin="0,0,0,10" Visibility="Collapsed">
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <Grid Width="16" Height="16" Margin="0,1,11,0" VerticalAlignment="Top">
-              <Ellipse Stroke="#30FF4655" StrokeThickness="2"/>
+            <Grid Width="16" Height="16" Margin="0,1,12,0" VerticalAlignment="Top">
+              <Ellipse Stroke="#30FFFFFF" StrokeThickness="2"/>
               <Path Width="16" Height="16" Stretch="None" Stroke="#FF4655" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                     Data="M8,1 A7,7 0 0 1 15,8" RenderTransformOrigin="0.5,0.5">
                 <Path.RenderTransform><RotateTransform x:Name="Rot"/></Path.RenderTransform>
               </Path>
             </Grid>
             <StackPanel Grid.Column="1">
-              <TextBlock x:Name="PendTitle" TextWrapping="Wrap" FontSize="12.5" FontWeight="SemiBold" Foreground="#F2F2F6"/>
-              <TextBlock Text="Connecte-toi dans le Riot Client avec « Rester connecté » coché." TextWrapping="Wrap" FontSize="11.5" Foreground="#9A9AA6" Margin="0,3,0,7"/>
-              <TextBlock x:Name="Cancel" Text="Annuler" FontSize="11.5" FontWeight="SemiBold" Foreground="#FF6A76" Cursor="Hand" HorizontalAlignment="Left"/>
+              <TextBlock x:Name="PendTitle" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold" Foreground="#F4F4F6"/>
+              <TextBlock Text="Connecte-toi dans le Riot Client avec « Rester connecté » coché." TextWrapping="Wrap" FontSize="12" Foreground="#A6A6B2" Margin="0,3,0,8"/>
+              <TextBlock x:Name="Cancel" Text="Annuler" FontSize="12" FontWeight="SemiBold" Foreground="#FF7A85" Cursor="Hand" HorizontalAlignment="Left"/>
             </StackPanel>
           </Grid>
         </Border>
-        <Border x:Name="Status" CornerRadius="9" Background="#14FF4655" Padding="10,7" Margin="0,4,0,2" Visibility="Collapsed">
-          <StackPanel Orientation="Horizontal">
-            <TextBlock Text="&#xE7BA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Foreground="#FF6A76" VerticalAlignment="Center" Margin="0,0,8,0"/>
-            <TextBlock x:Name="StatusText" FontSize="11.5" Foreground="#FFB3BA" TextWrapping="Wrap" MaxWidth="240"/>
-          </StackPanel>
-        </Border>
-        <Border x:Name="Upd" CornerRadius="9" Background="#163FCB7E" BorderBrush="#2E3FCB7E" BorderThickness="1" Padding="10,7" Margin="0,4,0,2" Cursor="Hand" Visibility="Collapsed">
+        <Border x:Name="Unk" CornerRadius="12" Background="#FF202027" Padding="14,10" Margin="0,0,0,10" Visibility="Collapsed">
           <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <TextBlock Text="&#xE896;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Foreground="#5FE39A" VerticalAlignment="Center" Margin="0,0,8,0"/>
-            <TextBlock x:Name="UpdText" Grid.Column="1" FontSize="11.5" Foreground="#BFF2D4" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-            <TextBlock x:Name="UpdBtn" Grid.Column="2" Text="Installer" FontSize="11.5" FontWeight="SemiBold" Foreground="#5FE39A" VerticalAlignment="Center" Margin="8,0,0,0"/>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel>
+              <TextBlock x:Name="UnkText" FontSize="13" FontWeight="SemiBold" Foreground="#F4F4F6" TextTrimming="CharacterEllipsis"/>
+              <TextBlock Text="Connecté, mais pas encore enregistré" FontSize="11.5" Foreground="#A6A6B2" Margin="0,1,0,0"/>
+            </StackPanel>
+            <Border x:Name="UnkGo" Grid.Column="1" CornerRadius="7" Background="#FFD9303F" Padding="12,5,12,6" Margin="10,0,0,0" VerticalAlignment="Center" Cursor="Hand">
+              <TextBlock Text="Enregistrer" FontSize="12" FontWeight="SemiBold" Foreground="White"/>
+            </Border>
           </Grid>
         </Border>
-        <Border Height="1" Background="#12FFFFFF" Margin="0,8,0,8"/>
+        <StackPanel x:Name="Empty" Margin="0,22,0,24" HorizontalAlignment="Center">
+          <TextBlock Text="Aucun compte" FontSize="15" FontWeight="SemiBold" Foreground="#F4F4F6" HorizontalAlignment="Center"/>
+          <TextBlock Text="Ajoute ton premier compte avec le bouton +" FontSize="12" Foreground="#A6A6B2" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+        </StackPanel>
+        <ScrollViewer x:Name="Scroll" MaxHeight="430" VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel x:Name="List"/></ScrollViewer>
+        <Border x:Name="Status" CornerRadius="10" Background="#26FF4655" Padding="12,9" Margin="0,8,0,0" Visibility="Collapsed">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <TextBlock Text="&#xE7BA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" Foreground="#FF7A85" Margin="0,2,10,0"/>
+            <TextBlock x:Name="StatusText" Grid.Column="1" FontSize="12" Foreground="#FFD0D4" TextWrapping="Wrap"/>
+          </Grid>
+        </Border>
+        <Border x:Name="Undo" CornerRadius="10" Background="#FF2A2A32" Padding="12,9" Margin="0,8,0,0" Visibility="Collapsed">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="UndoText" FontSize="12" Foreground="#ECECF1" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="UndoGo" Grid.Column="1" Text="Annuler" FontSize="12" FontWeight="SemiBold" Foreground="#FF7A85" Cursor="Hand" Margin="12,0,0,0"/>
+          </Grid>
+        </Border>
+        <Border x:Name="Upd" CornerRadius="10" Background="#213FCB7E" Padding="12,9" Margin="0,8,0,0" Cursor="Hand" Visibility="Collapsed">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="UpdText" FontSize="12" Foreground="#CDF5DD" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="UpdBtn" Grid.Column="1" Text="Installer" FontSize="12" FontWeight="SemiBold" Foreground="#5FE39A" Margin="12,0,0,0"/>
+          </Grid>
+        </Border>
+        <Border Height="1" Background="#14FFFFFF" Margin="4,12,4,10"/>
         <Grid Margin="4,0,0,0">
           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
-          <TextBlock Text="Ouvrir ensuite" FontSize="11" Foreground="#7E7E8A" VerticalAlignment="Center"/>
-          <Border Grid.Column="1" HorizontalAlignment="Right" CornerRadius="9" Background="#0EFFFFFF" BorderBrush="#0AFFFFFF" BorderThickness="1" Padding="2">
+          <TextBlock Text="Jeu à lancer" FontSize="12" Foreground="#C4C4CE" VerticalAlignment="Center"/>
+          <Border Grid.Column="1" HorizontalAlignment="Right" CornerRadius="9" Background="#FF0F0F12" Padding="2">
             <Grid>
-              <Border x:Name="Thumb" Width="0" CornerRadius="7" HorizontalAlignment="Left">
-                <Border.Background>
-                  <LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#FF5A67" Offset="0"/><GradientStop Color="#E02B40" Offset="1"/></LinearGradientBrush>
-                </Border.Background>
+              <Border x:Name="Thumb" Width="0" CornerRadius="7" HorizontalAlignment="Left" Background="#FF34343E">
                 <Border.RenderTransform><TranslateTransform x:Name="ThumbX"/></Border.RenderTransform>
               </Border>
               <StackPanel x:Name="Seg" Orientation="Horizontal"/>
             </Grid>
           </Border>
         </Grid>
-        <Grid x:Name="StartRow" Margin="4,9,2,1">
+        <Grid x:Name="OffRow" Margin="4,12,2,0" Background="#00FFFFFF" Cursor="Hand">
           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <TextBlock Text="Lancer avec Windows" FontSize="11" Foreground="#7E7E8A" VerticalAlignment="Center"/>
-          <Border x:Name="Tog" Grid.Column="1" Width="34" Height="19" CornerRadius="9.5" Cursor="Hand">
-            <Ellipse Width="13" Height="13" Fill="White" HorizontalAlignment="Left" Margin="3,0,0,0">
-              <Ellipse.RenderTransform><TranslateTransform x:Name="TogX"/></Ellipse.RenderTransform>
+          <StackPanel>
+            <TextBlock Text="Apparaître hors ligne" FontSize="12" Foreground="#C4C4CE"/>
+            <TextBlock Text="Tes amis ne te voient plus, le chat marche toujours" FontSize="11" Foreground="#8A8A96" Margin="0,1,0,0"/>
+          </StackPanel>
+          <Border x:Name="OffTog" Grid.Column="1" Width="36" Height="20" CornerRadius="10" VerticalAlignment="Center">
+            <Ellipse Width="14" Height="14" Fill="White" HorizontalAlignment="Left" Margin="3,0,0,0">
+              <Ellipse.RenderTransform><TranslateTransform x:Name="OffTogX"/></Ellipse.RenderTransform>
             </Ellipse>
           </Border>
         </Grid>
-        <Grid Margin="4,9,2,1" ToolTip="Lance le jeu en hors ligne dans le chat Riot (via Deceive)">
+        <Grid x:Name="StartRow" Margin="4,12,2,0" Background="#00FFFFFF" Cursor="Hand">
           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <TextBlock Text="Apparaître hors ligne" FontSize="11" Foreground="#7E7E8A" VerticalAlignment="Center"/>
-          <Border x:Name="OffTog" Grid.Column="1" Width="34" Height="19" CornerRadius="9.5" Cursor="Hand">
-            <Ellipse Width="13" Height="13" Fill="White" HorizontalAlignment="Left" Margin="3,0,0,0">
-              <Ellipse.RenderTransform><TranslateTransform x:Name="OffTogX"/></Ellipse.RenderTransform>
+          <TextBlock Text="Lancer avec Windows" FontSize="12" Foreground="#C4C4CE" VerticalAlignment="Center"/>
+          <Border x:Name="Tog" Grid.Column="1" Width="36" Height="20" CornerRadius="10">
+            <Ellipse Width="14" Height="14" Fill="White" HorizontalAlignment="Left" Margin="3,0,0,0">
+              <Ellipse.RenderTransform><TranslateTransform x:Name="TogX"/></Ellipse.RenderTransform>
             </Ellipse>
           </Border>
         </Grid>
@@ -347,59 +369,53 @@ function Get-Ago($a) {
 </Window>
 '@
 $win = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
-foreach ($n in 'Card', 'Zoom', 'Slide', 'Logo', 'Sub', 'Plus', 'PlusRot', 'Quit', 'Empty', 'Float', 'List', 'AddBox', 'Ph', 'NameBox',
-    'Pending', 'Rot', 'PendTitle', 'Cancel', 'Status', 'StatusText', 'Thumb', 'ThumbX', 'Seg', 'StartRow', 'Tog', 'TogX', 'OffTog', 'OffTogX','Upd', 'UpdText', 'UpdBtn') {
+foreach ($n in 'Card', 'Zoom', 'Slide', 'Logo', 'Sub', 'Plus', 'PlusRot', 'Quit', 'Empty', 'Scroll', 'List', 'AddBox', 'AddGo', 'Ph', 'NameBox',
+    'Pending', 'Rot', 'PendTitle', 'Cancel', 'Unk', 'UnkText', 'UnkGo', 'Status', 'StatusText', 'Undo', 'UndoText', 'UndoGo', 'Thumb', 'ThumbX', 'Seg',
+    'StartRow', 'Tog', 'TogX', 'OffRow', 'OffTog', 'OffTogX', 'Upd', 'UpdText', 'UpdBtn') {
     Set-Variable "x$n" $win.FindName($n) -Scope Script
 }
 $xLogo.ToolTip = "Riot Switch $version · Ctrl+Alt+R"
-$xLogo.Content = New-Logo 34
-$xKnob = $xLogo.Content.Children[2].Child.Children[2].RenderTransform
+$xLogo.Content = New-Logo 24
 
-$palette = @('#FF6B77', '#D81E35'), @('#7AA2FF', '#3D63E0'), @('#4BE0CF', '#159C8F'), @('#FFC06B', '#E0862A'), @('#C29BFF', '#7C4DDB'), @('#FF9BBC', '#D9487A')
-$rowXaml = @'
-<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        CornerRadius="11" Padding="7,6" Margin="0,0,0,3" Cursor="Hand">
-  <Border.RenderTransform><TranslateTransform/></Border.RenderTransform>
-  <Grid>
-    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-    <Grid Width="40" Height="40">
-      <Ellipse Stroke="#FF4655" StrokeThickness="2" Visibility="{ACTIVE}"/>
-      <Border x:Name="Av" Width="32" Height="32" CornerRadius="16" RenderTransformOrigin="0.5,0.5">
-        <Border.Background>
-          <LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="{C1}" Offset="0"/><GradientStop Color="{C2}" Offset="1"/></LinearGradientBrush>
-        </Border.Background>
-        <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
-        <TextBlock Text="{INITIAL}" Foreground="White" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-      </Border>
-    </Grid>
-    <StackPanel Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center">
+$avatarXaml = @'
+    <Border x:Name="Av" Width="{AV}" Height="{AV}" CornerRadius="{AR}" Background="{ABG}" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+      <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
+      <TextBlock Text="{INITIAL}" Foreground="{AFG}" FontSize="{AF}" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <StackPanel Grid.Column="1" Margin="12,0,6,0" VerticalAlignment="Center">
       <StackPanel x:Name="NameLine" Orientation="Horizontal">
-        <TextBlock x:Name="Name" Text="{NAME}" FontSize="13" FontWeight="{WEIGHT}" Foreground="#ECECF1" TextTrimming="CharacterEllipsis" MaxWidth="120"/>
-        <Border x:Name="TagPill" CornerRadius="5" Padding="6,0,6,1" Margin="7,1,0,0" VerticalAlignment="Center" Visibility="Collapsed">
-          <TextBlock x:Name="TagText" FontSize="10" FontWeight="SemiBold"/>
+        <TextBlock x:Name="Name" Text="{NAME}" FontSize="{NF}" FontWeight="SemiBold" Foreground="#F4F4F6" TextTrimming="CharacterEllipsis" MaxWidth="{NW}"/>
+        <TextBlock x:Name="RankTxt" FontSize="11.5" FontWeight="SemiBold" Margin="8,1,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+        <Border x:Name="TagPill" CornerRadius="5" Padding="6,0,6,1" Margin="8,1,0,0" VerticalAlignment="Center" Visibility="Collapsed">
+          <TextBlock x:Name="TagText" FontSize="10.5" FontWeight="SemiBold"/>
         </Border>
       </StackPanel>
-      <TextBox x:Name="Edit" Visibility="Collapsed" FontSize="13" Foreground="#F2F2F6" Background="#16FFFFFF" BorderThickness="0" CaretBrush="#FF4655" Padding="3,1" Margin="-4,-2,0,-1"/>
-      <TextBlock x:Name="Sub" FontSize="10.5" Foreground="#757582" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"><Run x:Name="RankRun" FontWeight="SemiBold"/><Run Text="{AGO}"/></TextBlock>
+      <TextBox x:Name="Edit" Visibility="Collapsed" FontSize="13" Foreground="#F4F4F6" Background="#FF0F0F12" BorderThickness="0" CaretBrush="#FF4655" Padding="4,2" Margin="-6,-2,0,-1" MaxLength="40"/>
+      <TextBlock x:Name="Sub" Text="{SUB}" FontSize="11.5" Foreground="{SUBC}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
     </StackPanel>
-    <Border x:Name="Pill" Grid.Column="2" CornerRadius="6" Background="#24FF4655" Padding="7,2" VerticalAlignment="Center" Visibility="{ACTIVE}">
-      <StackPanel Orientation="Horizontal">
-        <Ellipse Width="5" Height="5" Fill="#FF6A76" VerticalAlignment="Center" Margin="0,0,5,0"/>
-        <TextBlock Text="Actif" FontSize="10.5" FontWeight="SemiBold" Foreground="#FF6A76"/>
-      </StackPanel>
-    </Border>
     <Path x:Name="Spin" Grid.Column="2" Width="14" Height="14" Stretch="None" Stroke="#FF4655" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
           Data="M7,1 A6,6 0 0 1 13,7" RenderTransformOrigin="0.5,0.5" VerticalAlignment="Center" Margin="0,0,6,0" Visibility="Collapsed">
       <Path.RenderTransform><RotateTransform/></Path.RenderTransform>
     </Path>
-    <TextBlock x:Name="TagBtn" Grid.Column="3" Text="&#xE8EC;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12.5" Foreground="#7E7E8A"
-               Width="28" Height="28" TextAlignment="Center" Padding="0,7,0,0" Margin="4,0,0,0" Opacity="0" Visibility="Collapsed" ToolTip="Étiquette et rang" Background="#00FFFFFF"/>
-    <TextBlock x:Name="Pen" Grid.Column="4" Text="&#xE70F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12.5" Foreground="#7E7E8A"
-               Width="28" Height="28" TextAlignment="Center" Padding="0,7,0,0" Margin="0" Opacity="0" Visibility="Collapsed" ToolTip="Renommer" Background="#00FFFFFF"/>
-    <TextBlock x:Name="Trash" Grid.Column="5" Text="&#xE74D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12.5" Foreground="#7E7E8A"
-               Width="28" Height="28" TextAlignment="Center" Padding="0,7,0,0" Margin="0" Opacity="0" Visibility="Collapsed" ToolTip="Supprimer" Background="#00FFFFFF"/>
+    <Border x:Name="More" Grid.Column="3" Width="30" Height="30" CornerRadius="8" Background="#00FFFFFF" ToolTip="Options du compte" VerticalAlignment="Center">
+      <TextBlock Text="&#xE712;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" Foreground="#8A8A96" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+'@
+$cols = '<Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>'
+$ns = 'xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"'
+$rowXaml = "<Border $ns CornerRadius=`"12`" Padding=`"8,8,6,8`" Margin=`"0,0,0,2`" Cursor=`"Hand`" Focusable=`"True`" FocusVisualStyle=`"{x:Null}`"><Border.RenderTransform><TranslateTransform/></Border.RenderTransform><Grid>$cols$avatarXaml</Grid></Border>"
+$heroXaml = "<Border $ns CornerRadius=`"14`" Padding=`"12,12,8,12`" Margin=`"0,0,0,10`"><Border.RenderTransform><TranslateTransform/></Border.RenderTransform><StackPanel><Grid>$cols$avatarXaml</Grid>" + @'
+  <Grid Margin="0,12,4,0">
+    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,0,0">
+      <Ellipse x:Name="Dot" Width="8" Height="8" Fill="#6E6E7A" VerticalAlignment="Center" Margin="0,1,8,0"/>
+      <TextBlock x:Name="State" FontSize="12" Foreground="#C4C4CE"/>
+    </StackPanel>
+    <Border x:Name="Play" Grid.Column="1" CornerRadius="9" Background="#FFD9303F" Padding="16,7,16,8" Cursor="Hand">
+      <TextBlock x:Name="PlayText" FontSize="12.5" FontWeight="SemiBold" Foreground="White"/>
+    </Border>
   </Grid>
-</Border>
+</StackPanel></Border>
 '@
 
 function Fade-Bg($el, $hex, $ms = 150) {
@@ -416,67 +432,52 @@ function Start-Spin($rotate, $ms = 900) {
     $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
     $rotate.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $a)
 }
+function Get-RankColor($r) { if ($r) { $k = $r.Split(' ')[0]; if ($rankColors.Contains($k)) { $rankColors[$k] } } }
 
 function New-Row($a, $on) {
-    $sum = 0; foreach ($ch in $a.ToCharArray()) { $sum += [int]$ch }
-    $p = $palette[$sum % $palette.Count]
-    $esc = [Security.SecurityElement]::Escape($a)
-    $x = $rowXaml.Replace('{C1}', $p[0]).Replace('{C2}', $p[1]).Replace('{INITIAL}', [Security.SecurityElement]::Escape($a.Substring(0, 1).ToUpper())).
-        Replace('{NAME}', $esc).Replace('{AGO}', [Security.SecurityElement]::Escape((@((Get-RiotId (Get-Claims "$store\$a")), $(if ($on) { 'Connecté' } else { Get-Ago $a })) | Where-Object { $_ }) -join ' · ')).
-        Replace('{ACTIVE}', $(if ($on) { 'Visible' } else { 'Collapsed' })).Replace('{WEIGHT}', $(if ($on) { 'SemiBold' } else { 'Normal' }))
+    $e = { param($t) [Security.SecurityElement]::Escape($t) }
+    $rank = (Get-Tags $rankFile)[$a]; $rc2 = Get-RankColor $rank
+    $re = Test-Path -LiteralPath "$store\$a\.relogin"
+    $id = Get-RiotId (Get-Claims "$store\$a")
+    $sub = if ($re) { 'Reconnexion nécessaire' } else { (@($id, $(if (-not $on) { Get-Ago $a })) | Where-Object { $_ }) -join ' · ' }
+    $tg = (Get-Tags)[$a]
+    $nw = [int]($(if ($on) { 194 } else { 208 }) - $(if ($rank) { $rank.Length * 6.8 + 8 } else { 0 }) - $(if ($tg) { $tg.Length * 6.5 + 20 } else { 0 }))
+    $x = $(if ($on) { $heroXaml } else { $rowXaml })
+    $map = [ordered]@{ '{AV}' = $(if ($on) { '46' } else { '36' }); '{AR}' = $(if ($on) { '13' } else { '10' }); '{AF}' = $(if ($on) { '19' } else { '14.5' })
+        '{NF}' = $(if ($on) { '16' } else { '13' }); '{NW}' = "$nw"
+        '{ABG}' = $(if ($rc2) { $rc2 -replace '^#', '#30' } else { '#FF2E2E37' }); '{AFG}' = $(if ($rc2) { $rc2 } else { '#D2D2DA' })
+        '{SUBC}' = $(if ($re) { '#FF7A85' } else { '#9C9CA8' }); '{INITIAL}' = (& $e $a.Substring(0, 1).ToUpper()); '{SUB}' = (& $e $sub); '{NAME}' = (& $e $a) }
+    foreach ($k in $map.Keys) { $x = $x.Replace($k, $map[$k]) }
     $row = [Windows.Markup.XamlReader]::Parse($x)
     $row.Tag = $a
-    $row.Background = New-Object Windows.Media.SolidColorBrush((Col $(if ($on) { '#12FF4655' } else { '#00FFFFFF' })))
-    $trash = $row.FindName('Trash'); $trash.Tag = $a
-    $pen = $row.FindName('Pen'); $pen.Tag = $row
+    $row.Background = New-Object Windows.Media.SolidColorBrush((Col $(if ($on) { '#FF222229' } else { '#00FFFFFF' })))
+    if ($rc2) { $rt = $row.FindName('RankTxt'); $rt.Text = $rank; $rt.Foreground = Br $rc2; $rt.Visibility = 'Visible' }
+    Set-RowTag $row $tg
+    if ($on) {
+        $pl = $row.FindName('Play'); $pl.Background = Br '#FFD9303F'
+        $pl.Add_MouseEnter({ $this.Opacity = 0.88 }); $pl.Add_MouseLeave({ $this.Opacity = 1 })
+        $pl.Add_MouseLeftButtonUp({ $_.Handled = $true; Start-Current })
+    } else {
+        $row.Add_MouseEnter({ Fade-Bg $this '#12FFFFFF' })
+        $row.Add_MouseLeave({ if (-not $this.IsKeyboardFocused) { Fade-Bg $this '#00FFFFFF' } })
+        $row.Add_GotKeyboardFocus({ if ($_.NewFocus -eq $this) { Fade-Bg $this '#1CFFFFFF' } })
+        $row.Add_LostKeyboardFocus({ Fade-Bg $this '#00FFFFFF' })
+        $row.Add_KeyDown({ if ($_.Key -eq 'Return' -and -not $script:editing -and $this.IsKeyboardFocused) { $_.Handled = $true; Switch-To $this.Tag } })
+        $row.Add_MouseLeftButtonDown({ if (-not $script:editing) { Set-Scale $this.FindName('Av') 0.94 90 } })
+        $row.Add_MouseLeftButtonUp({ if (-not $script:editing) { Set-Scale $this.FindName('Av') 1; Switch-To $this.Tag } })
+    }
+    $row.Add_MouseRightButtonUp({ $_.Handled = $true; Toggle-Picker $this })
+    $more = $row.FindName('More'); $more.Tag = $row; $more.Cursor = 'Hand'
+    $more.Add_MouseEnter({ $this.Background = Br '#1AFFFFFF'; $this.Child.Foreground = Br '#FFFFFF' })
+    $more.Add_MouseLeave({ $this.Background = Br '#00FFFFFF'; $this.Child.Foreground = Br '#8A8A96' })
+    $more.Add_MouseLeftButtonDown({ $_.Handled = $true })
+    $more.Add_MouseLeftButtonUp({ $_.Handled = $true; Toggle-Picker $this.Tag })
     $ed = $row.FindName('Edit'); $ed.Tag = $a
-    $tb = $row.FindName('TagBtn'); $tb.Tag = $row
-    Set-RowTag $row (Get-Tags)[$a]
-    $row.Add_MouseEnter({
-        if ($this.Tag -ne (Get-Current)) { Fade-Bg $this '#10FFFFFF' }
-        Set-Scale $this.FindName('Av') 1.08
-        foreach ($n in 'TagBtn', 'Pen', 'Trash') { $e = $this.FindName($n); $e.Visibility = 'Visible'; $e.BeginAnimation([Windows.UIElement]::OpacityProperty, (Anim 1 150)) }
-    })
-    $row.Add_MouseLeave({
-        if ($this.Tag -ne (Get-Current)) { Fade-Bg $this '#00FFFFFF' }
-        Set-Scale $this.FindName('Av') 1
-        foreach ($n in 'TagBtn', 'Pen', 'Trash') { $e = $this.FindName($n); $e.BeginAnimation([Windows.UIElement]::OpacityProperty, $null); $e.Opacity = 0; $e.Visibility = 'Collapsed' }
-        $t = $this.FindName('Trash')
-        $t.Text = [string][char]0xE74D; $t.Foreground = Br '#7E7E8A'; $t.ToolTip = 'Supprimer'
-    })
-    $row.Add_MouseLeftButtonDown({ if (-not $script:editing) { Set-Scale $this.FindName('Av') 0.94 90 } })
-    $row.Add_MouseLeftButtonUp({
-        if ($script:editing) { return }
-        if ($this.Tag -ne (Get-Current)) { Switch-To $this.Tag }
-        else {
-            Set-Scale $this.FindName('Av') 1.08
-            if (-not (Get-Process 'Riot Client', LeagueClient, VALORANT* -ErrorAction SilentlyContinue) -and (Test-CanAct)) { Close-RiotThen 'relaunch' $null; $hideTimer.Start() }
-        }
-    })
-    $tb.Add_MouseEnter({ $this.Foreground = Br '#E6E6EC' })
-    $tb.Add_MouseLeave({ $this.Foreground = Br '#7E7E8A' })
-    $tb.Add_MouseLeftButtonDown({ $_.Handled = $true })
-    $tb.Add_MouseLeftButtonUp({ $_.Handled = $true; Toggle-Picker $this.Tag })
-    $rk = (Get-Tags $rankFile)[$a]
-    if ($rk -and $rankColors.Contains($rk)) { $rr = $row.FindName('RankRun'); $rr.Text = "$rk · "; $rr.Foreground = Br $rankColors[$rk] }
-    if (Test-Path -LiteralPath "$store\$a\.relogin") { $rr = $row.FindName('RankRun'); $rr.Text = 'Reconnexion nécessaire · '; $rr.Foreground = Br '#FF6A76' }
-    $pen.Add_MouseEnter({ $this.Foreground = Br '#E6E6EC' })
-    $pen.Add_MouseLeave({ $this.Foreground = Br '#7E7E8A' })
-    $pen.Add_MouseLeftButtonDown({ $_.Handled = $true })
-    $pen.Add_MouseLeftButtonUp({ $_.Handled = $true; Start-Edit $this.Tag })
     $ed.Add_KeyDown({
         if ($_.Key -eq 'Return') { $_.Handled = $true; Rename-Account $this.Tag $this.Text }
         elseif ($_.Key -eq 'Escape') { $_.Handled = $true; $script:editing = $null; Update-List }
     })
     $ed.Add_LostKeyboardFocus({ if ($script:editing -eq $this.Tag) { Rename-Account $this.Tag $this.Text } })
-    $trash.Add_MouseEnter({ if ($this.ToolTip -ne 'Confirmer') { $this.Foreground = Br '#E6E6EC' } })
-    $trash.Add_MouseLeave({ if ($this.ToolTip -ne 'Confirmer') { $this.Foreground = Br '#7E7E8A' } })
-    $trash.Add_MouseLeftButtonDown({ $_.Handled = $true })
-    $trash.Add_MouseLeftButtonUp({
-        $_.Handled = $true
-        if ($this.ToolTip -eq 'Confirmer') { Remove-Account $this.Tag }
-        else { $this.Text = [string][char]0xE8FB; $this.Foreground = Br '#FF6A76'; $this.ToolTip = 'Confirmer' }
-    })
     $row
 }
 
@@ -490,46 +491,88 @@ function Set-RowTag($row, $t) {
     $p.Visibility = 'Visible'
 }
 
+$script:stateText = $null
+function Update-State {
+    $h = $xList.Children | Where-Object { $_ -is [Windows.Controls.Border] -and $_.FindName('State') } | Select-Object -First 1
+    if (-not $h) { return }
+    $game = Test-InGame; $open = [bool](Get-Process 'Riot Client', LeagueClient -ErrorAction SilentlyContinue)
+    $hid = ((Test-RelayLive) -and [RsOffline]::Status -ne 'chat') -or (Get-Process Deceive -ErrorAction SilentlyContinue)
+    $s, $c = if ($script:busy) { 'Un instant…', '#FFC06B' }
+        elseif ($game) { $(if ($hid) { 'En jeu, invisible' } else { 'En jeu' }), '#FF7A85' }
+        elseif ($open) { if ($hid) { 'Invisible pour tes amis', '#C29BFF' } else { 'En ligne', '#3FCB7E' } }
+        else { 'Riot est fermé', '#6E6E7A' }
+    $h.FindName('State').Text = $s; $h.FindName('Dot').Fill = Br $c
+    $pl = $h.FindName('Play')
+    $pl.Visibility = $(if ($game) { 'Collapsed' } else { 'Visible' })
+    $h.FindName('PlayText').Text = @{ riot_client = 'Ouvrir Riot'; valorant = 'Lancer VALORANT'; league_of_legends = 'Lancer LoL' }[(Get-Launch)]
+}
+function Start-Current {
+    if (-not (Test-CanAct)) { return }
+    if (Get-Process 'Riot Client' -ErrorAction SilentlyContinue) { Start-Process $rc (Get-LaunchArgs) }
+    else { Close-RiotThen 'relaunch' $null }
+    Update-State; $hideTimer.Start()
+}
+
 function New-Chip($text, $color, [bool]$on, $tag) {
-    $t = New-Object Windows.Controls.TextBlock -Property @{ Text = $text; FontSize = 10.5; FontWeight = 'SemiBold'; Foreground = (Br $(if ($on) { '#FFFFFF' } else { $color })) }
-    $b = New-Object Windows.Controls.Border -Property @{ CornerRadius = 6; Padding = '7,2'; Margin = '0,0,4,4'; Cursor = 'Hand'; Child = $t; Tag = $tag
-        Background = (Br $(if ($on) { $color -replace '^#', '#B0' } else { $color -replace '^#', '#1E' })) }
+    $t = New-Object Windows.Controls.TextBlock -Property @{ Text = $text; FontSize = 11.5; FontWeight = 'SemiBold'; Foreground = (Br $(if ($on) { '#17171B' } else { $color })) }
+    $b = New-Object Windows.Controls.Border -Property @{ CornerRadius = 7; Padding = '9,3,9,4'; Margin = '0,0,5,5'; Cursor = 'Hand'; Child = $t; Tag = $tag
+        Background = (Br $(if ($on) { $color } else { $color -replace '^#', '#1F' })) }
     $b.Add_MouseEnter({ $this.Opacity = 0.8 })
     $b.Add_MouseLeave({ $this.Opacity = 1 })
     $b.Add_MouseLeftButtonUp({
         $a, $kind, $v = $this.Tag
-        $f = if ($kind -eq 'rank') { $rankFile } else { $tagFile }
-        Set-Tag $a $(if ($v -eq (Get-Tags $f)[$a]) { $null } else { $v }) $f
-        Update-List
+        switch ($kind) {
+            'copy' { [Windows.Clipboard]::SetDataObject($v, $true); $this.Child.Text = 'Copié' }
+            'edit' { $r = Find-Row $a; Toggle-Picker $r; Start-Edit $r }
+            'del' { Remove-Account $a }
+            default {
+                $f = $kindFiles[$kind]; $now = "$((Get-Tags $f)[$a])".Split(' ')[0]
+                Set-Tag $a $(if ($v -eq $now) { $null } else { $v }) $f
+                Update-List; Toggle-Picker (Find-Row $a) -Still
+            }
+        }
     })
     $b
 }
-function Toggle-Picker($row) {
+function Toggle-Picker($row, [switch]$Still) {
+    if (-not $row -or $script:busy) { return }
     $open = $xList.Children | Where-Object { $_.Tag -eq '#picker' } | Select-Object -First 1
     if ($open) { $xList.Children.Remove($open); if ($open.Uid -eq $row.Tag) { return } }
-    $a = $row.Tag
-    $tag = (Get-Tags)[$a]; $rank = (Get-Tags $rankFile)[$a]
+    $a = $row.Tag; $on = $a -eq (Get-Current)
     $stack = New-Object Windows.Controls.StackPanel
-    foreach ($set in @(@('tag', $tagColors, $tag), @('rank', $rankColors, $rank))) {
+    $games = [ordered]@{ riot_client = '#B8B8C4'; valorant = '#FF7A85'; league_of_legends = '#E8C252' }
+    foreach ($set in @(@('Type', 'tag', $tagColors), @('Rang', 'rank', $rankColors), @('Jeu', 'game', $games))) {
+        $now = "$((Get-Tags $kindFiles[$set[1]])[$a])".Split(' ')[0]
+        $g = New-Object Windows.Controls.DockPanel
+        [void]$g.Children.Add((New-Object Windows.Controls.TextBlock -Property @{ Text = $set[0]; Width = 42; FontSize = 11.5; Foreground = (Br '#9C9CA8'); Margin = '0,4,0,0' }))
         $wrap = New-Object Windows.Controls.WrapPanel
-        foreach ($k in $set[1].Keys) { [void]$wrap.Children.Add((New-Chip $k $set[1][$k] ($k -eq $set[2]) @($a, $set[0], $k))) }
-        [void]$stack.Children.Add($wrap)
+        foreach ($k in $set[2].Keys) { [void]$wrap.Children.Add((New-Chip $(if ($set[1] -eq 'game') { $products[$k] } else { $k }) $set[2][$k] ($k -eq $now) @($a, $set[1], $k))) }
+        [void]$g.Children.Add($wrap); [void]$stack.Children.Add($g)
     }
-    $p = New-Object Windows.Controls.Border -Property @{ Tag = '#picker'; Uid = $a; CornerRadius = 9; Padding = '8,8,4,4'; Margin = '8,0,8,6'; Child = $stack
-        Background = (Br '#0EFFFFFF'); RenderTransform = (New-Object Windows.Media.TranslateTransform) }
+    [void]$stack.Children.Add((New-Object Windows.Controls.Border -Property @{ Height = 1; Background = (Br '#14FFFFFF'); Margin = '0,4,5,9' }))
+    $acts = New-Object Windows.Controls.WrapPanel
+    $id = Get-RiotId (Get-Claims "$store\$a")
+    if ($id) { [void]$acts.Children.Add((New-Chip 'Copier le Riot ID' '#D2D2DA' $false @($a, 'copy', $id))) }
+    [void]$acts.Children.Add((New-Chip 'Renommer' '#D2D2DA' $false @($a, 'edit', '')))
+    [void]$acts.Children.Add((New-Chip 'Supprimer' '#FF7A85' $false @($a, 'del', '')))
+    [void]$stack.Children.Add($acts)
+    $p = New-Object Windows.Controls.Border -Property @{ Tag = '#picker'; Uid = $a; CornerRadius = 12; Padding = '12,11,7,6'; Margin = $(if ($on) { '0,-4,0,10' } else { '0,0,0,8' }); Child = $stack
+        Background = (Br '#FF1E1E24'); RenderTransform = (New-Object Windows.Media.TranslateTransform) }
     $xList.Children.Insert($xList.Children.IndexOf($row) + 1, $p)
-    $p.BeginAnimation([Windows.UIElement]::OpacityProperty, (Anim 1 200 0))
-    $p.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (Anim 0 260 -6 0 (Ease Quintic)))
+    $p.UpdateLayout(); $p.BringIntoView()
+    if ($Still) { return }
+    $p.BeginAnimation([Windows.UIElement]::OpacityProperty, (Anim 1 160 0))
+    $p.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (Anim 0 200 -6 0 (Ease Quintic)))
 }
+function Test-Idle { -not $script:busy -and -not $script:pending -and -not $script:editing -and -not ($xList.Children | Where-Object { $_.Tag -eq '#picker' }) }
 
 function Find-Row($a) { $xList.Children | Where-Object { $_.Tag -eq $a } | Select-Object -First 1 }
 
 function Animate-Rows {
     $i = 0
     foreach ($r in $xList.Children) {
-        $r.Opacity = 0
-        $r.BeginAnimation([Windows.UIElement]::OpacityProperty, (Anim 1 260 0 (60 + $i * 40)))
-        $r.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (Anim 0 320 10 (60 + $i * 40) (Ease Quintic)))
+        $r.BeginAnimation([Windows.UIElement]::OpacityProperty, (Anim 1 200 0 ($i * 25)))
+        if ($r.RenderTransform -is [Windows.Media.TranslateTransform]) { $r.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (Anim 0 240 6 ($i * 25) (Ease Quintic))) }
         $i++
     }
 }
@@ -537,49 +580,73 @@ function Animate-Rows {
 function Update-List([switch]$Animate) {
     $script:editing = $null
     if (-not $script:busy -and -not $script:pending) { try { Sync-Current } catch { Write-Log "Sync: $($_.Exception.Message)" } }
-    $c = Get-Current
     $accounts = Get-Accounts
+    $c = Get-Current; if ($c -notin $accounts) { $c = $null }
+    $script:others = @($accounts | Where-Object { $_ -ne $c })
     $xList.Children.Clear()
-    foreach ($a in $accounts) { try { [void]$xList.Children.Add((New-Row $a ($a -eq $c))) } catch { Write-Log "New-Row $a : $($_.Exception.Message)" } }
-    if (-not $accounts.Count) { Write-Log "Liste vide : $(@([IO.Directory]::GetDirectories($store)).Count) dossiers dans $store" }
+    foreach ($a in @($c) + $script:others) {
+        if (-not $a) { continue }
+        try { [void]$xList.Children.Add((New-Row $a ($a -eq $c))) } catch { Write-Log "New-Row $a : $($_.Exception.Message)" }
+    }
     $xEmpty.Visibility = $(if ($accounts) { 'Collapsed' } else { 'Visible' })
-    $xSub.Text = switch ($accounts.Count) { 0 { 'Aucun compte' } 1 { '1 compte' } default { "$_ comptes" } }
+    $xSub.Text = switch ($accounts.Count) { 0 { '' } 1 { '1 compte' } default { "$_ comptes" } }
+    $live = if (-not $script:busy -and -not $script:pending -and (Test-Session)) { Get-Claims $data }
+    $script:unk = if ($live -and $live.sub -and -not (Find-AccountBySub $live.sub)) { $live }
+    if ($script:unk) { $xUnkText.Text = $(if ($n = Get-RiotId $live) { $n } else { 'Compte Riot' }) }
+    $xUnk.Visibility = $(if ($script:unk) { 'Visible' } else { 'Collapsed' })
+    Update-State
     if ($Animate -and $win.IsVisible) { Animate-Rows }
     if ($tray) { $t = $(if ($c) { "Riot Switch · $c" } else { 'Riot Switch' }); $tray.Text = $t.Substring(0, [Math]::Min(63, $t.Length)) }
 }
 
-function Remove-Account($a) {
-    $r = Find-Row $a
-    if (-not $a -or -not $r) { return }
-    $script:delTag = $a
-    $fade = Anim 0 180
-    $fade.Add_Completed({
-        if ($script:delTag) { Remove-Item -LiteralPath "$store\$script:delTag" -Recurse -Force -ErrorAction SilentlyContinue; Set-Tag $script:delTag $null; Set-Tag $script:delTag $null $rankFile }
-        if ((Get-Current) -eq $script:delTag) { Remove-Item $cur -ErrorAction SilentlyContinue }
-        Update-List
-    })
-    $r.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, (Anim 24 180 0 0 (Ease Cubic EaseIn)))
-    $r.BeginAnimation([Windows.UIElement]::OpacityProperty, $fade)
+$script:trashed = $null
+$undoTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(8) }
+$undoTimer.Add_Tick({ Clear-Trash })
+function Clear-Trash {
+    $undoTimer.Stop(); $xUndo.Visibility = 'Collapsed'
+    Remove-Item -LiteralPath "$store\.corbeille" -Recurse -Force -ErrorAction SilentlyContinue
+    if ($script:trashed -and -not (Test-Path -LiteralPath "$store\$script:trashed")) { foreach ($f in $kindFiles.Values) { Set-Tag $script:trashed $null $f } }
+    $script:trashed = $null
 }
+function Remove-Account($a) {
+    if (-not $a -or $script:busy -or $script:pending) { return }
+    Clear-Trash
+    try { Move-Item -LiteralPath "$store\$a" "$store\.corbeille" -ErrorAction Stop } catch { Show-Error 'Suppression impossible, réessaie.'; return }
+    $script:trashed = $a; $script:trashCur = (Get-Current) -eq $a
+    if ($script:trashCur) { Remove-Item $cur -ErrorAction SilentlyContinue }
+    Update-List
+    $xUndoText.Text = "« $a » supprimé"; $xUndo.Visibility = 'Visible'; $undoTimer.Start()
+}
+function Restore-Trash {
+    $a = $script:trashed
+    if (-not $a) { return }
+    if (Test-Path -LiteralPath "$store\$a") { Show-Error "« $a » existe déjà."; return }
+    try { Move-Item -LiteralPath "$store\.corbeille" "$store\$a" -ErrorAction Stop } catch { Show-Error 'Restauration impossible.'; return }
+    if ($script:trashCur) { Set-Content $cur $a }
+    $script:trashed = $null; Clear-Trash; Update-List
+}
+$xUndoGo.Add_MouseLeftButtonUp({ Restore-Trash })
 
+function Clean-Name($n) { ($n -replace '[\\/:*?"<>|#\[\]]', '').Trim().Trim('.').Trim() }
 $script:editing = $null
 function Start-Edit($row) {
     if ($script:busy -or $script:pending) { return }
     $script:editing = $row.Tag
     $row.FindName('NameLine').Visibility = 'Collapsed'
     $ed = $row.FindName('Edit'); $ed.Text = $row.Tag; $ed.Visibility = 'Visible'
-    [void]$ed.Focus(); $ed.SelectAll()
+    $row.UpdateLayout(); [void]$ed.Focus(); $ed.SelectAll()
 }
 function Rename-Account($old, $new) {
     $script:editing = $null
-    $new = ($new -replace '[\\/:*?"<>|]', '').Trim()
+    $new = Clean-Name $new
     if (-not $new -or $new -ceq $old -or $script:busy -or $script:pending) { Update-List; return }
     if ($new -ine $old -and (Test-Path -LiteralPath "$store\$new")) { Update-List; Show-Error "« $new » existe déjà."; return }
     try {
         Move-Item -LiteralPath "$store\$old" "$store\.renommage" -ErrorAction Stop
-        Move-Item -LiteralPath "$store\.renommage" "$store\$new" -ErrorAction Stop
+        try { Move-Item -LiteralPath "$store\.renommage" "$store\$new" -ErrorAction Stop }
+        catch { Move-Item -LiteralPath "$store\.renommage" "$store\$old"; throw }
         if ((Get-Current) -eq $old) { Set-Content $cur $new }
-        foreach ($f in $tagFile, $rankFile) { $t = (Get-Tags $f)[$old]; if ($t) { Set-Tag $old $null $f; Set-Tag $new $t $f } }
+        foreach ($f in $kindFiles.Values) { $t = (Get-Tags $f)[$old]; if ($t) { Set-Tag $old $null $f; Set-Tag $new $t $f } }
     } catch { Write-Log "Rename: $($_.Exception.Message)"; Show-Error 'Renommage impossible.' }
     Update-List
 }
@@ -587,27 +654,26 @@ function Rename-Account($old, $new) {
 $script:errTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(4) }
 $script:errTimer.Add_Tick({ $script:errTimer.Stop(); $xStatus.Visibility = 'Collapsed' })
 function Show-Error($t) {
+    if (-not $win.IsVisible -or $script:hiding) { if ($tray) { $tray.ShowBalloonTip(6000, 'Riot Switch', $t, 'Warning') }; return }
+    $hideTimer.Stop()
     $xStatusText.Text = $t; $xStatus.Visibility = 'Visible'
     $xStatus.BeginAnimation([Windows.UIElement]::OpacityProperty, (Anim 1 200 0))
-    $shake = New-Object Windows.Media.Animation.DoubleAnimation(-7, 0, (Ms 420))
-    $shake.EasingFunction = New-Object Windows.Media.Animation.ElasticEase -Property @{ Oscillations = 3; Springiness = 4; EasingMode = 'EaseOut' }
-    $xSlide.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $shake)
-    $script:errTimer.Stop(); $script:errTimer.Start()
+    $script:errTimer.Stop(); $script:errTimer.Interval = [TimeSpan]::FromSeconds([Math]::Max(4, $t.Length / 14)); $script:errTimer.Start()
 }
 
 $products = [ordered]@{ riot_client = 'Client'; valorant = 'VALORANT'; league_of_legends = 'LoL' }
 foreach ($k in $products.Keys) {
-    $t = New-Object Windows.Controls.TextBlock -Property @{ Text = $products[$k]; FontSize = 11; FontWeight = 'SemiBold'; Foreground = (Br '#8E8E9A') }
+    $t = New-Object Windows.Controls.TextBlock -Property @{ Text = $products[$k]; FontSize = 11.5; FontWeight = 'SemiBold'; Foreground = (Br '#A6A6B2') }
     $b = New-Object Windows.Controls.Border -Property @{ CornerRadius = 7; Padding = '10,4'; Cursor = 'Hand'; Tag = $k; Child = $t; Background = (Br '#00FFFFFF') }
-    $b.Add_MouseEnter({ if ($this.Tag -ne (Get-Launch)) { $this.Child.Foreground = Br '#D8D8E0' } })
-    $b.Add_MouseLeave({ if ($this.Tag -ne (Get-Launch)) { $this.Child.Foreground = Br '#8E8E9A' } })
-    $b.Add_MouseLeftButtonUp({ Set-Content $launchFile $this.Tag; Move-Thumb $true })
+    $b.Add_MouseEnter({ if ($this.Tag -ne (Get-GlobalLaunch)) { $this.Child.Foreground = Br '#D8D8E0' } })
+    $b.Add_MouseLeave({ if ($this.Tag -ne (Get-GlobalLaunch)) { $this.Child.Foreground = Br '#A6A6B2' } })
+    $b.Add_MouseLeftButtonUp({ Set-Content $launchFile $this.Tag; Move-Thumb $true; Update-State })
     [void]$xSeg.Children.Add($b)
 }
 function Move-Thumb([bool]$animate) {
-    $sel = Get-Launch
+    $sel = Get-GlobalLaunch
     $item = $xSeg.Children | Where-Object { $_.Tag -eq $sel } | Select-Object -First 1
-    foreach ($c in $xSeg.Children) { $c.Child.Foreground = Br $(if ($c.Tag -eq $sel) { '#FFFFFF' } else { '#8E8E9A' }) }
+    foreach ($c in $xSeg.Children) { $c.Child.Foreground = Br $(if ($c.Tag -eq $sel) { '#FFFFFF' } else { '#A6A6B2' }) }
     if (-not $item -or $item.ActualWidth -eq 0) { return }
     $x = $item.TranslatePoint((New-Object Windows.Point(0, 0)), $xSeg).X
     if ($animate) {
@@ -627,16 +693,25 @@ $xOffTog.Background = New-Object Windows.Media.SolidColorBrush((Col '#26FFFFFF')
 function Set-Toggle([bool]$on, [bool]$animate, $tog = $xTog, $knob = $xTogX) {
     $ms = if ($animate) { 260 } else { 1 }
     Fade-Bg $tog $(if ($on) { '#FF4655' } else { '#26FFFFFF' }) $ms
-    $knob.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, (Anim $(if ($on) { 15 } else { 0 }) $ms $null 0 (Ease Back)))
+    $knob.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, (Anim $(if ($on) { 15 } else { 0 }) $ms $null 0 (Ease Quintic)))
+}
+$approved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder'
+function Test-Startup {
+    if (-not (Test-Path $startLnk)) { return $false }
+    $v = (Get-ItemProperty $approved -ErrorAction SilentlyContinue).'Riot Switch.lnk'
+    -not ($v -and ($v[0] -band 1))
 }
 function Set-Startup([bool]$on) {
-    if ($on) {
-        $s = (New-Object -ComObject WScript.Shell).CreateShortcut($startLnk)
-        $s.TargetPath = "$env:WINDIR\System32\wscript.exe"; $s.Arguments = "`"$vbs`""
-        $s.IconLocation = "$PSScriptRoot\RiotSwitch.ico,0"; $s.Save()
-    } else { Remove-Item $startLnk -ErrorAction SilentlyContinue }
+    if (-not $on) { Remove-Item $startLnk -ErrorAction SilentlyContinue; return }
+    $s = (New-Object -ComObject WScript.Shell).CreateShortcut($startLnk)
+    $s.TargetPath = "$env:WINDIR\System32\wscript.exe"; $s.Arguments = "`"$vbs`""
+    $s.IconLocation = "$PSScriptRoot\RiotSwitch.ico,0"; $s.Save()
+    Remove-ItemProperty $approved 'Riot Switch.lnk' -ErrorAction SilentlyContinue
 }
-$xTog.Add_MouseLeftButtonUp({ $on = -not (Test-Path $startLnk); Set-Startup $on; Set-Toggle $on $true })
+$xStartRow.Add_MouseLeftButtonUp({
+    try { Set-Startup (-not (Test-Startup)) } catch { Show-Error 'Impossible de modifier le démarrage automatique.' }
+    Set-Toggle (Test-Startup) $true
+})
 if (-not (Test-Path $vbs)) { $xStartRow.Visibility = 'Collapsed' }
 
 $offFile = "$store\.offline"
@@ -1046,7 +1121,8 @@ function Start-Relay($pfx) {
 }
 function Test-RelayLive { ('RsOffline' -as [type]) -and [RsOffline]::Running -and [bool](Get-Process RiotClientServices -ErrorAction SilentlyContinue) }
 
-$xOffTog.Add_MouseLeftButtonUp({ try { Switch-Offline } catch { Write-Log "Hors ligne: $($_.Exception.Message)"; Show-Error "Échec : $($_.Exception.Message)" } })
+function Invoke-OffToggle { try { Switch-Offline } catch { Write-Log "Hors ligne: $($_.Exception.Message)"; Show-Error "Échec : $($_.Exception.Message)" }; Update-State }
+$xOffRow.Add_MouseLeftButtonUp({ Invoke-OffToggle })
 function Switch-Offline {
     $on = -not (Test-Offline)
     Write-Log "Hors ligne -> $on (relais actif=$(Test-RelayLive), occupé=$($script:busy), attente=$($script:pending))"
@@ -1059,8 +1135,7 @@ function Switch-Offline {
 }
 
 function Start-RiotProduct {
-    $p = Get-Launch
-    $arg = if ($p -eq 'riot_client') { '--launch-product=riot_client' } else { "--launch-product=$p --launch-patchline=live" }
+    $p = Get-Launch; $arg = Get-LaunchArgs
     if (Test-Offline) {
         $pfx = Get-ChatCert
         if ($pfx) {
@@ -1172,25 +1247,26 @@ function Complete-Step {
         $script:pending = $script:target; $script:deadline = (Get-Date).AddMinutes(5)
         $xPendTitle.Text = $(if ($script:target -eq '*') { 'Ajout d''un compte' } else { "Ajout de « $script:target »" })
         Show-Block $xPending
-        $poll.Start()
+        $script:seenAt = $null; $poll.Start()
     }
 }
 
 function Switch-To($n) {
     if (-not (Test-CanAct)) { return }
+    if (-not (Test-Path -LiteralPath "$store\$n\RiotGamesPrivateSettings.yaml")) { Show-Error "La session de « $n » est introuvable : supprime ce compte puis ajoute-le."; return }
     $r = Find-Row $n
     if ($r) {
-        $r.FindName('Pill').Visibility = 'Collapsed'
         $sp = $r.FindName('Spin'); $sp.Visibility = 'Visible'; Start-Spin $sp.RenderTransform 800
         $r.FindName('Sub').Text = 'Connexion…'
-        Fade-Bg $r '#12FF4655'
+        $r.FindName('Sub').Foreground = Br '#9C9CA8'
     }
     $xStatus.Visibility = 'Collapsed'
     Close-RiotThen 'switch' $n
+    Update-State
 }
 
 function Add-Account($n) {
-    $n = ($n -replace '[\\/:*?"<>|]', '').Trim()
+    $n = Clean-Name $n
     if (-not $n) { $n = '*' }
     elseif (Test-Path -LiteralPath "$store\$n") { Show-Error "« $n » existe déjà."; return }
     if (-not (Test-CanAct)) { return }
@@ -1221,7 +1297,7 @@ function Open-AddBox {
     $xAddBox.Visibility = 'Visible'
     $xAddBox.BeginAnimation([Windows.FrameworkElement]::HeightProperty, (Anim 42 240 0 0 (Ease Quintic)))
     $xAddBox.BeginAnimation([Windows.UIElement]::OpacityProperty, (Anim 1 240 0))
-    $xPlusRot.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, (Anim 45 260 $null 0 (Ease Back)))
+    $xPlusRot.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, (Anim 45 260 $null 0 (Ease Quintic)))
     [void]$xNameBox.Focus()
 }
 function Close-AddBox {
@@ -1233,6 +1309,7 @@ function Close-AddBox {
     $xPlusRot.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, (Anim 0 220))
 }
 
+$xAddGo.Add_MouseLeftButtonUp({ $n = $xNameBox.Text; Close-AddBox; Add-Account $n })
 $xPlus.Add_Click({ if ($xAddBox.Visibility -eq 'Visible') { Close-AddBox } else { Open-AddBox } })
 $xNameBox.Add_TextChanged({ $xPh.Visibility = $(if ($xNameBox.Text) { 'Collapsed' } else { 'Visible' }) })
 $xNameBox.Add_KeyDown({
@@ -1250,8 +1327,8 @@ $win.Add_KeyDown({
     if ($_.Key -eq 'Escape') { Hide-Window; return }
     if ($xNameBox.IsKeyboardFocused -or $script:editing) { return }
     if ("$($_.Key)" -match '^(D|NumPad)([1-9])$') {
-        $a = (Get-Accounts)[[int]$Matches[2] - 1]
-        if ($a -and $a -ne (Get-Current)) { Switch-To $a }
+        $a = $script:others[[int]$Matches[2] - 1]
+        if ($a) { Switch-To $a }
     }
 })
 
@@ -1266,18 +1343,17 @@ $script:hiding = $false
 $script:hiddenAt = [datetime]::MinValue
 function Show-Window {
     $script:hiding = $false
+    $xScroll.MaxHeight = [Math]::Max(240, [Windows.SystemParameters]::WorkArea.Height - 360)
     Update-List
     $win.Show(); $win.UpdateLayout(); Set-Position; [void]$win.Activate()
     $xCard.BeginAnimation([Windows.UIElement]::OpacityProperty, (Anim 1 200 0))
     $xZoom.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, (Anim 1 300 0.94 0 (Ease Quintic)))
     $xZoom.BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, (Anim 1 300 0.94 0 (Ease Quintic)))
     $xSlide.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (Anim 0 300 16 0 (Ease Quintic)))
-    $xKnob.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, (Anim 0 520 -9 120 (Ease Back)))
-    $xFloat.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $float)
     if ($xPending.Visibility -eq 'Visible') { Start-Spin $xRot }
     Animate-Rows
     Move-Thumb $false
-    Set-Toggle (Test-Path $startLnk) $false
+    Set-Toggle (Test-Startup) $false
     Set-Toggle (Test-Offline) $false $xOffTog $xOffTogX
     if (-not $rcOk) { Show-Error 'Riot Client introuvable sur ce PC.' }
 }
@@ -1294,11 +1370,7 @@ function Hide-Window {
 }
 $win.Add_Deactivated({ if (-not $script:busy -and -not $script:pending) { Hide-Window } })
 
-$float = New-Object Windows.Media.Animation.DoubleAnimation(0, -4, (Ms 1600))
-$float.AutoReverse = $true; $float.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
-$float.EasingFunction = Ease Sine EaseInOut
 function Stop-Idle {
-    $xFloat.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $null)
     $xRot.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $null)
 }
 function Trim-Memory {
@@ -1318,7 +1390,24 @@ function Toggle-Window {
     if ($win.IsVisible -and -not $script:hiding) { Hide-Window }
     elseif (((Get-Date) - $script:hiddenAt).TotalMilliseconds -gt 300) { Show-Window }
 }
-$tray.Add_MouseUp({ Toggle-Window })
+$tray.Add_MouseUp({ if ($_.Button -eq 'Left') { Toggle-Window } })
+$menu = New-Object Windows.Forms.ContextMenuStrip -Property @{ ShowImageMargin = $false; ShowCheckMargin = $true; RenderMode = 'System'
+    BackColor = [Drawing.Color]::FromArgb(32, 32, 39); ForeColor = [Drawing.Color]::White; Font = (New-Object Drawing.Font('Segoe UI', 9.5)) }
+$menu.Add_Opening({
+    $menu.Items.Clear(); $_.Cancel = $false
+    $c = Get-Current
+    foreach ($a in (Get-Accounts)) {
+        $it = New-Object Windows.Forms.ToolStripMenuItem($a.Replace('&', '&&')) -Property @{ Tag = $a; Checked = ($a -eq $c) }
+        $it.Add_Click({ if ($this.Tag -ne (Get-Current)) { Switch-To $this.Tag } })
+        [void]$menu.Items.Add($it)
+    }
+    [void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
+    $o = New-Object Windows.Forms.ToolStripMenuItem('Apparaître hors ligne') -Property @{ Checked = (Test-Offline) }
+    $o.Add_Click({ Invoke-OffToggle }); [void]$menu.Items.Add($o)
+    $w = New-Object Windows.Forms.ToolStripMenuItem('Ouvrir Riot Switch'); $w.Add_Click({ Show-Window }); [void]$menu.Items.Add($w)
+    $q = New-Object Windows.Forms.ToolStripMenuItem('Quitter'); $q.Add_Click({ $tray.Visible = $false; $app.Shutdown() }); [void]$menu.Items.Add($q)
+})
+$tray.ContextMenuStrip = $menu
 
 Add-Type -Namespace RS -Name Hk -MemberDefinition '[DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);'
 $hwnd = (New-Object Windows.Interop.WindowInteropHelper $win).EnsureHandle()
@@ -1329,22 +1418,33 @@ $hwnd = (New-Object Windows.Interop.WindowInteropHelper $win).EnsureHandle()
     [IntPtr]::Zero
 })
 
+function New-AccountName($c) {
+    $base = if ($c -and $c.acct.game_name) { Clean-Name $c.acct.game_name }
+    if (-not $base) { $base = 'Compte' }
+    $n = $base; $i = 2
+    while (Test-Path -LiteralPath "$store\$n") { $n = "$base $i"; $i++ }
+    $n
+}
+$xUnkGo.Add_MouseLeftButtonUp({
+    if (-not $script:unk -or -not (Test-Idle)) { return }
+    try { Save-Into (New-AccountName $script:unk) } catch { Write-Log "Enregistrer: $($_.Exception.Message)"; Show-Error 'Enregistrement impossible, réessaie.' }
+    Update-List
+})
 $poll = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(2) }
 $poll.Add_Tick({
     if (Test-Session) {
+        if (-not $script:seenAt) { $script:seenAt = Get-Date }
+        if (((Get-Date) - $script:seenAt).TotalSeconds -lt 3) { return }
         $poll.Stop()
         $n = $script:pending
-        Start-Sleep 3
         try {
             $c = Get-Claims $data
             $dup = if ($c) { Find-AccountBySub $c.sub }
             if ($dup) { $n = $dup }
             elseif ($n -eq '*') {
-                $base = if ($c -and $c.acct.game_name) { ($c.acct.game_name -replace '[\\/:*?"<>|]', '').Trim() } else { 'Compte' }
-                if (-not $base) { $base = 'Compte' }
-                $n = $base; $i = 2
-                while (Test-Path -LiteralPath "$store\$n") { $n = "$base $i"; $i++ }
+                $n = New-AccountName $c
             }
+            if ($dup) { Remove-Item -LiteralPath "$store\$dup\.relogin" -ErrorAction SilentlyContinue }
             Save-Into $n
             if ($dup) { Show-Error "Ce compte était déjà enregistré sous « $dup » : mis à jour." }
         } catch { Write-Log "Ajout: $($_.Exception.Message)"; Show-Error 'Enregistrement du compte impossible, réessaie.' }
@@ -1425,10 +1525,49 @@ foreach ($p in Get-ChildItem "$env:LOCALAPPDATA\Packages" -Directory -Filter 'Cl
     Rename-Item -LiteralPath $old 'RiotSwitch.recupere' -ErrorAction SilentlyContinue
     Write-Log "Comptes récupérés depuis $old"
 }
-Update-List
+Remove-Item -LiteralPath "$store\.corbeille" -Recurse -Force -ErrorAction SilentlyContinue
+foreach ($d in Get-ChildItem $store -Directory -Force -Filter '.ancien~*') { $n = $d.Name.Substring(8); if (Test-Path -LiteralPath "$store\$n") { Remove-Item -LiteralPath $d.FullName -Recurse -Force } else { Move-Item -LiteralPath $d.FullName "$store\$n"; Write-Log "Compte « $n » récupéré après une coupure" } }
+foreach ($d in Get-ChildItem $store -Directory -Force -Filter '.renommage') { Write-Log 'Renommage interrompu : compte remis sous le nom « Compte récupéré »'; if (-not (Test-Path -LiteralPath "$store\Compte récupéré")) { Move-Item -LiteralPath $d.FullName "$store\Compte récupéré" } }
 Write-Log "Démarrage $version : $((Get-Accounts).Count) comptes dans $store (existe=$(Test-Path $store)) user=$env:USERNAME"
 $app.Add_DispatcherUnhandledException({ Write-Log "Crash évité: $($_.Exception)"; $_.Handled = $true; $script:busy = $false })
 Update-List
+$valTiers = 'Iron', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Ascendant', 'Immortal', 'Radiant'
+function Get-ValRank($private) {
+    try { $t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($private)) } catch { return }
+    $m = [regex]::Match($t, '"competitiveTier"\s*:\s*(\d+)')
+    $n = if ($m.Success) { [int]$m.Groups[1].Value } else { 0 }
+    if ($n -lt 3 -or $n -gt 27) { return }
+    $r = $valTiers[[Math]::Floor($n / 3) - 1]
+    if ($n -eq 27) { $r } else { "$r $($n % 3 + 1)" }
+}
+$script:rankAt = [datetime]::MinValue
+function Update-LiveRank {
+    if (((Get-Date) - $script:rankAt).TotalMinutes -lt 3 -or -not (Get-Process VALORANT-Win64-Shipping -ErrorAction SilentlyContinue)) { return }
+    $script:rankAt = Get-Date
+    $sub = Get-LiveSub; $a = Find-AccountBySub $sub
+    if (-not $a) { return }
+    try {
+        $p = (Get-Content "$env:LOCALAPPDATA\Riot Games\Riot Client\Config\lockfile" -Raw -ErrorAction Stop).Split(':')
+        $j = & curl.exe -s -k --max-time 2 -u "riot:$($p[3])" "https://127.0.0.1:$($p[2])/chat/v4/presences" 2>$null
+        $me = ($j | ConvertFrom-Json).presences | Where-Object { $_.puuid -eq $sub -and $_.product -eq 'valorant' } | Select-Object -First 1
+        $r = if ($me.private) { Get-ValRank $me.private }
+        if ($r -and $r -ne (Get-Tags $rankFile)[$a]) { Set-Tag $a $r $rankFile; Write-Log "Rang de « $a » : $r"; if ($win.IsVisible -and (Test-Idle)) { Update-List } }
+    } catch { Write-Log "Rang: $($_.Exception.Message)" }
+}
+$script:yamlSeen = $null
+function Save-Live {
+    $w = (Get-Item "$data\RiotGamesPrivateSettings.yaml" -ErrorAction SilentlyContinue).LastWriteTimeUtc
+    if (-not $w -or $w -eq $script:yamlSeen -or ([datetime]::UtcNow - $w).TotalSeconds -lt 5) { return }
+    $script:yamlSeen = $w
+    if (-not (Test-Session)) { return }
+    $a = Find-AccountBySub (Get-LiveSub)
+    if ($a) {
+        $was = Get-SessInfo "$store\$a"; $now = Get-SessInfo $data
+        $s1, $n1 = $was -split ' n°'; $s2, $n2 = $now -split ' n°'
+        if ($n2 -and ($s1 -ne $s2 -or [int]$n2 -gt [int]$n1)) { Save-Into $a; Write-Log "Sauvegarde automatique de « $a » ($was -> $now)" }
+    }
+    if ($win.IsVisible -and (Test-Idle)) { Update-List }
+}
 $script:guardAt = [datetime]::MinValue
 $guard = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(3) }
 $script:guardPid = 0
@@ -1436,7 +1575,10 @@ $script:shownOff = $null
 $guard.Add_Tick({
     $off = Test-Offline
     if ($off -ne $script:shownOff) { $script:shownOff = $off; Set-Toggle $off $win.IsVisible $xOffTog $xOffTogX }
-    if ($script:busy -or $script:pending -or ((Get-Date) - $script:guardAt).TotalSeconds -lt 90) { return }
+    if ($win.IsVisible) { Update-State }
+    if ($script:busy -or $script:pending) { return }
+    try { Save-Live; Update-LiveRank } catch { Write-Log "Suivi: $($_.Exception.Message)" }
+    if (((Get-Date) - $script:guardAt).TotalSeconds -lt 90) { return }
     $svc = Get-Process RiotClientServices -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $svc -or $svc.Id -eq $script:guardPid -or (Get-Process Deceive -ErrorAction SilentlyContinue) -or (Test-RelayLive) -or (Test-InGame)) { return }
     if (((Get-Date) - $svc.StartTime).TotalSeconds -lt 20) { return }

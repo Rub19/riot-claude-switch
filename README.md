@@ -42,9 +42,12 @@ Riot Switch apparaît dans la zone de notification (à côté de l'heure) et dan
 | :--- | :--- |
 | Ouvrir / fermer le widget | Clic sur l'icône tray ou `Ctrl+Alt+R` depuis n'importe où (`Échap` pour fermer, `⏻` pour quitter) |
 | Ajouter un compte | Bouton **+** → saisis un nom (ou Entrée pour garder ton pseudo Riot), puis connecte-toi au Riot Client avec **« Rester connecté »** coché |
-| Basculer de compte | Clic sur un compte ou touches **1 à 9** *(bascule refusée pendant une partie en cours)* |
-| Personnaliser un compte | Au survol : **étiquette** (Main, Smurf, Alt + rang Iron → Radiant), **crayon** (renommer), **corbeille** (double clic pour supprimer) |
-| Ouvrir ensuite | Choix automatique de ce qui se lance après une bascule : Client, VALORANT ou League of Legends |
+| Basculer de compte | Clic sur un compte, touches **1 à 9** dans l'ordre de la liste, ou **clic droit sur l'icône tray** *(bascule refusée pendant une partie en cours)* |
+| Lancer le jeu | Bouton du **compte actif**, en haut du widget, avec son état (en ligne, invisible, en jeu, fermé) |
+| Personnaliser un compte | **« … »** ou clic droit : type (Main, Smurf, Alt), rang, jeu à lancer pour ce compte, copie du Riot ID, renommer, supprimer (annulable pendant 8 s) |
+| Rang automatique | Relevé tout seul quand VALORANT est lancé |
+| Reconnexion nécessaire | Riot a refusé la session gardée : clique sur le compte et reconnecte-toi une fois avec **« Rester connecté »**, elle est réenregistrée toute seule |
+| Jeu à lancer | Ce qui s'ouvre après une bascule (Client, VALORANT ou League of Legends), pour les comptes sans choix propre |
 | Lancer avec Windows | Active ou coupe le démarrage automatique |
 
 ### Mode « Apparaître hors ligne »
