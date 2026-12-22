@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '2.0.1'
+$version = '2.0.2'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $bc = New-Object Windows.Media.BrushConverter
@@ -786,8 +786,9 @@ public static class RsOffline
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         chatL = new TcpListener(IPAddress.Loopback, 0); chatL.Start(); ChatPort = ((IPEndPoint)chatL.LocalEndpoint).Port;
         cfgL = new TcpListener(IPAddress.Loopback, 0); cfgL.Start(); ConfigPort = ((IPEndPoint)cfgL.LocalEndpoint).Port;
-        Spawn(() => Accept(cfgL, ServeConfig));
-        Spawn(() => Accept(chatL, ServeChat));
+        var cl = cfgL; var ch = chatL;
+        Spawn(() => Accept(cl, ServeConfig));
+        Spawn(() => Accept(ch, ServeChat));
         Log("relais prêt config=" + ConfigPort + " chat=" + ChatPort);
     }
 
@@ -805,6 +806,7 @@ public static class RsOffline
     public static bool Bot = true;
     static bool greeted;
     static int changes;
+    public static int GreetMs = 8000;
     const string BotId = "5b7e2c41-9d3a-4f6e-8c12-7a0e4d9b3f61";
     const string BotJid = BotId + "@eu1.pvp.net";
     const string BotName = "Ethone";
@@ -813,9 +815,11 @@ public static class RsOffline
     {
         if (s == Status) return;
         Status = s;
-        try { if (OffFile != null) { if (s == "chat") File.Delete(OffFile); else File.WriteAllText(OffFile, "1"); } } catch { }
+        try { if (OffFile != null) { if (s == "chat") File.Delete(OffFile); else File.WriteAllText(OffFile, s); } } catch { }
         changes++;
-        lock (conns) foreach (var c in conns) { c.Resend(); c.BotPresence(); if (s != "chat") c.Say(StatusText()); }
+        Conn[] all; lock (conns) all = conns.ToArray();
+        foreach (var c in all) { c.Resend(); c.BotPresence(); }
+        if (s != "chat") { var last = all.LastOrDefault(c => c.HasBot); if (last != null) last.Say(StatusText()); }
     }
 
     static string StatusText()
@@ -834,7 +838,7 @@ public static class RsOffline
         return null;
     }
 
-    static void Spawn(ThreadStart f) { new Thread(f) { IsBackground = true }.Start(); }
+    static void Spawn(ThreadStart f) { new Thread(() => { try { f(); } catch (Exception e) { Log("erreur: " + e.Message); } }) { IsBackground = true }.Start(); }
 
     static void Accept(TcpListener l, Action<TcpClient> serve)
     {
@@ -944,9 +948,12 @@ public static class RsOffline
         public TcpClient A, B;
         public string LastPresence;
         bool botAdded, boundary = true;
+        public bool HasBot { get { return botAdded; } }
         readonly List<string> queue = new List<string>();
         readonly object wl = new object();
         static readonly System.Text.RegularExpressions.Regex stanzaEnd = new System.Text.RegularExpressions.Regex(@"(</iq>|</presence>|</message>|<(iq|presence|message)\b[^<>]*/>)\s*$");
+
+        static readonly System.Text.RegularExpressions.Regex directed = new System.Text.RegularExpressions.Regex(@"^<presence\b[^>]*\sto=");
 
         void ToClient(string stanza)
         {
@@ -986,7 +993,7 @@ public static class RsOffline
             var label = Status == "chat" ? "Tu es en ligne" : Status == "mobile" ? "Tu es sur mobile" : "Tu es hors ligne";
             var t = DateTimeOffset.Now.ToUnixTimeMilliseconds();
             var lol = System.Security.SecurityElement.Escape("{\"championId\":\"\",\"gameStatus\":\"outOfGame\",\"level\":\"999\",\"profileIcon\":\"29\",\"puuid\":\"" + BotId + "\",\"rankedLeagueDivision\":\"I\",\"rankedLeagueQueue\":\"RANKED_SOLO_5x5\",\"rankedLeagueTier\":\"CHALLENGER\",\"rankedPrevSeasonTier\":\"CHALLENGER\",\"rankedPrevSeasonDivision\":\"I\",\"regalia\":\"{\\\"bannerType\\\":2,\\\"crestType\\\":1,\\\"selectedPrestigeCrest\\\":0}\"}");
-            ToClient("<presence from='" + BotJid + "/RC-RiotSwitch' id='rs-p'><games><keystone><st>chat</st><s.t>" + t + "</s.t><s.p>keystone</s.p></keystone><league_of_legends><st>chat</st><s.t>" + t + "</s.t><s.p>league_of_legends</s.p><s.r>EUW1</s.r><m>" + label + "</m><p>" + lol + "</p></league_of_legends></games><show>chat</show><platform>riot</platform><status>" + label + "</status></presence>");
+            try { ToClient("<presence from='" + BotJid + "/RC-RiotSwitch' id='rs-p'><games><keystone><st>chat</st><s.t>" + t + "</s.t><s.p>keystone</s.p></keystone><league_of_legends><st>chat</st><s.t>" + t + "</s.t><s.p>league_of_legends</s.p><s.r>EUW1</s.r><m>" + label + "</m><p>" + lol + "</p></league_of_legends></games><show>chat</show><platform>riot</platform><status>" + label + "</status></presence>"); } catch { }
         }
 
         void AddBot(string raw, byte[] buf, int n)
@@ -1002,7 +1009,7 @@ public static class RsOffline
             lock (wl) boundary = false;
             botAdded = true;
             BotPresence();
-            if (!greeted && Status != "chat") { greeted = true; var me = this; var v = changes; Spawn(() => { Thread.Sleep(8000); if (v == changes) me.Say(StatusText()); }); }
+            if (!greeted && Status != "chat") { greeted = true; var me = this; var v = changes; Spawn(() => { Thread.Sleep(GreetMs); if (v == changes) me.Say(StatusText()); }); }
             FromServer(outb, outb.Length, raw);
             Log("contact Ethone ajouté à la liste");
         }
@@ -1020,7 +1027,7 @@ public static class RsOffline
 
         public void Pump(Stream from, Stream to, bool toServer)
         {
-            var buf = new byte[16384];
+            var buf = new byte[16384]; var pend = "";
             try
             {
                 int n;
@@ -1033,21 +1040,29 @@ public static class RsOffline
                         else FromServer(buf, n, raw);
                         continue;
                     }
-                    var text = Encoding.UTF8.GetString(buf, 0, n);
-                    if (text.Contains(BotId)) { if (text.Contains("<message")) FromBot(text); }
-                    else if (text.Contains("<presence"))
-                    {
-                        LastPresence = text;
-                        var masked = Mask(text, Status);
-                        var i = masked.IndexOf("<show>");
-                        Log("présence envoyée: " + (i < 0 ? "?" : masked.Substring(i, Math.Min(22, masked.Length - i))));
-                        Send(Out, masked);
-                    }
-                    else Send(to, buf, n);
+                    pend += raw;
+                    foreach (var piece in Split(ref pend)) FromClient(piece);
                 }
             }
             catch { }
             Close();
+        }
+
+        void FromClient(string piece)
+        {
+            var bytes = Encoding.GetEncoding(28591).GetBytes(piece);
+            var text = Encoding.UTF8.GetString(bytes);
+            var head = text.TrimStart();
+            if (text.Contains(BotId)) { if (head.StartsWith("<message")) FromBot(text); }
+            else if (head.StartsWith("<presence") && !directed.IsMatch(head))
+            {
+                LastPresence = text;
+                var masked = Mask(text, Status);
+                var i = masked.IndexOf("<show>");
+                Log("présence envoyée: " + (i < 0 ? "?" : masked.Substring(i, Math.Min(22, masked.Length - i))));
+                Send(Out, masked);
+            }
+            else Send(Out, bytes, bytes.Length);
         }
 
         public void Resend()
@@ -1071,16 +1086,39 @@ public static class RsOffline
         }
     }
 
+    static readonly System.Text.RegularExpressions.Regex tag = new System.Text.RegularExpressions.Regex(@"<(\?|/?)([\w:.\-]+)((?:[^<>""']|""[^""]*""|'[^']*')*?)(/?)>");
+    public static List<string> Split(ref string pend)
+    {
+        var res = new List<string>(); int start = 0, depth = 0;
+        foreach (System.Text.RegularExpressions.Match m in tag.Matches(pend))
+        {
+            var loose = m.Groups[1].Value == "?" || m.Groups[2].Value == "stream:stream";
+            if (!loose && m.Groups[4].Value == "") depth += m.Groups[1].Value == "/" ? -1 : 1;
+            if (depth <= 0) { depth = 0; res.Add(pend.Substring(start, m.Index + m.Length - start)); start = m.Index + m.Length; }
+        }
+        pend = pend.Substring(start);
+        if (pend.Length > 0 && (pend.IndexOf('<') < 0 || pend.Length > 1048576)) { res.Add(pend); pend = ""; }
+        return res;
+    }
+
+    static string MaskText(string xml, string status)
+    {
+        var o = System.Text.RegularExpressions.RegexOptions.Singleline;
+        xml = System.Text.RegularExpressions.Regex.Replace(xml, "<games>.*?</games>|<status>.*?</status>", "", o);
+        return System.Text.RegularExpressions.Regex.Replace(xml, "<show>.*?</show>", "<show>" + status + "</show>", o);
+    }
+
     public static string Mask(string xml, string status)
     {
         if (status == "chat") return xml;
         XElement root;
-        try { root = XElement.Parse("<x>" + xml + "</x>"); } catch { return xml; }
+        try { root = XElement.Parse("<x>" + xml + "</x>"); } catch { return MaskText(xml, status); }
         foreach (var p in root.Elements("presence"))
         {
             if (p.Attribute("to") != null) continue;
             var show = p.Element("show");
             if (show != null) show.Value = status;
+            else if (p.Attribute("type") == null) p.AddFirst(new XElement("show", status));
             var st = p.Element("status"); if (st != null) st.Remove();
             var games = p.Element("games");
             if (games == null) continue;
@@ -1113,12 +1151,13 @@ function Get-ChatCert {
     $script:certTry = (Get-Date).AddHours(6)
     try { Invoke-WebRequest $certUrl -OutFile "$store\chat.pfx" -UseBasicParsing -TimeoutSec 20; if (Test-CertOk "$store\chat.pfx") { "$store\chat.pfx" } } catch { }
 }
+function Test-ChatDns { try { '127.0.0.1' -in ([Net.Dns]::GetHostAddresses('chat-local.ethone.dev') | ForEach-Object { "$_" }) } catch { $false } }
 function Start-Relay($pfx) {
     if (-not ('RsOffline' -as [type])) { Add-Type -TypeDefinition $relayCs -ReferencedAssemblies System.Web.Extensions, System.Xml, System.Xml.Linq, System.Core, System.Security }
     [RsOffline]::LogPath = "$store\.relay.log"
     [RsOffline]::LocalHost = 'chat-local.ethone.dev'
     [RsOffline]::OffFile = $offFile
-    [RsOffline]::Status = $(if (Test-Offline) { 'offline' } else { 'chat' })
+    [RsOffline]::Status = $(if (-not (Test-Offline)) { 'chat' } elseif ((Get-Content $offFile -Raw) -match 'mobile') { 'mobile' } else { 'offline' })
     [RsOffline]::Start([RsOffline]::LoadPfx($pfx, 'riotswitch'))
 }
 function Test-RelayLive { ('RsOffline' -as [type]) -and [RsOffline]::Running -and [bool](Get-Process RiotClientServices -ErrorAction SilentlyContinue) }
@@ -1129,9 +1168,10 @@ function Switch-Offline {
     $on = -not (Test-Offline)
     Write-Log "Hors ligne -> $on (relais actif=$(Test-RelayLive), occupé=$($script:busy), attente=$($script:pending))"
     if ($on -and -not (Test-RelayLive) -and -not (Get-ChatCert) -and -not (Get-Deceive)) { return }
+    if ('RsOffline' -as [type] -and [RsOffline]::Running) { [RsOffline]::SetStatus($(if ($on) { 'offline' } else { 'chat' })) }
     if ($on) { Set-Content $offFile 1 } else { Remove-Item $offFile -ErrorAction SilentlyContinue }
     Set-Toggle $on $true $xOffTog $xOffTogX
-    if (Test-RelayLive) { [RsOffline]::SetStatus($(if ($on) { 'offline' } else { 'chat' })); return }
+    if (Test-RelayLive) { return }
     if (Test-InGame) { Show-Error 'Ferme le jeu : le changement s''appliquera au prochain lancement.' }
     elseif ((Get-Process 'Riot Client', LeagueClient -ErrorAction SilentlyContinue) -and -not $script:busy -and -not $script:pending) { Close-RiotThen 'relaunch' $null }
 }
@@ -1140,6 +1180,7 @@ function Start-RiotProduct {
     $p = Get-Launch; $arg = Get-LaunchArgs
     if (Test-Offline) {
         $pfx = Get-ChatCert
+        if ($pfx -and -not (Test-ChatDns)) { Write-Log 'Relais: chat-local.ethone.dev ne répond pas 127.0.0.1 (DNS bloqué ?)'; $pfx = $null }
         if ($pfx) {
             try { Start-Relay $pfx; Start-Process $rc "--client-config-url=`"http://127.0.0.1:$([RsOffline]::ConfigPort)`" $arg"; return }
             catch { Write-Log "Relais: $($_.Exception.Message)" }
@@ -1319,7 +1360,15 @@ $xNameBox.Add_KeyDown({
     elseif ($_.Key -eq 'Escape') { $_.Handled = $true; Close-AddBox }
 })
 $xCancel.Add_MouseLeftButtonUp({ Stop-Pending '' })
+$script:quitAsk = [datetime]::MinValue
+function Test-QuitOk {
+    if (-not (Test-RelayLive) -or ((Get-Date) - $script:quitAsk).TotalSeconds -lt 8) { return $true }
+    $script:quitAsk = Get-Date
+    Show-Error 'Le mode hors ligne passe par Riot Switch : si tu quittes, le chat Riot se coupe. Reclique pour quitter quand même.'
+    $false
+}
 $xQuit.Add_Click({
+    if (-not (Test-QuitOk)) { return }
     $f = Anim 0 160
     $f.Add_Completed({ $tray.Visible = $false; $app.Shutdown() })
     $xCard.BeginAnimation([Windows.UIElement]::OpacityProperty, $f)
@@ -1407,7 +1456,7 @@ $menu.Add_Opening({
     $o = New-Object Windows.Forms.ToolStripMenuItem('Apparaître hors ligne') -Property @{ Checked = (Test-Offline) }
     $o.Add_Click({ Invoke-OffToggle }); [void]$menu.Items.Add($o)
     $w = New-Object Windows.Forms.ToolStripMenuItem('Ouvrir Riot Switch'); $w.Add_Click({ Show-Window }); [void]$menu.Items.Add($w)
-    $q = New-Object Windows.Forms.ToolStripMenuItem('Quitter'); $q.Add_Click({ $tray.Visible = $false; $app.Shutdown() }); [void]$menu.Items.Add($q)
+    $q = New-Object Windows.Forms.ToolStripMenuItem('Quitter'); $q.Add_Click({ if (-not (Test-QuitOk)) { return }; $tray.Visible = $false; $app.Shutdown() }); [void]$menu.Items.Add($q)
 })
 $tray.ContextMenuStrip = $menu
 
