@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '2.0.0'
+$version = '2.0.1'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $bc = New-Object Windows.Media.BrushConverter
@@ -804,6 +804,7 @@ public static class RsOffline
     public static string OffFile;
     public static bool Bot = true;
     static bool greeted;
+    static int changes;
     const string BotId = "5b7e2c41-9d3a-4f6e-8c12-7a0e4d9b3f61";
     const string BotJid = BotId + "@eu1.pvp.net";
     const string BotName = "Ethone";
@@ -813,6 +814,7 @@ public static class RsOffline
         if (s == Status) return;
         Status = s;
         try { if (OffFile != null) { if (s == "chat") File.Delete(OffFile); else File.WriteAllText(OffFile, "1"); } } catch { }
+        changes++;
         lock (conns) foreach (var c in conns) { c.Resend(); c.BotPresence(); if (s != "chat") c.Say(StatusText()); }
     }
 
@@ -1000,7 +1002,7 @@ public static class RsOffline
             lock (wl) boundary = false;
             botAdded = true;
             BotPresence();
-            if (!greeted && Status != "chat") { greeted = true; var me = this; Spawn(() => { Thread.Sleep(8000); me.Say(StatusText()); }); }
+            if (!greeted && Status != "chat") { greeted = true; var me = this; var v = changes; Spawn(() => { Thread.Sleep(8000); if (v == changes) me.Say(StatusText()); }); }
             FromServer(outb, outb.Length, raw);
             Log("contact Ethone ajouté à la liste");
         }
