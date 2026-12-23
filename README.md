@@ -135,6 +135,17 @@ Paramètres Windows → Applications → **Claude Switch** → Désinstaller. Te
 
 *Riot Switch n'est ni affilié ni approuvé par Riot Games. VALORANT, League of Legends et Riot Games sont des marques de Riot Games, Inc. Claude Switch n'est ni affilié ni approuvé par Anthropic. Claude est une marque d'Anthropic, PBC.*
 
+## Comment fonctionne une bascule
+
+```mermaid
+flowchart LR
+    A[Compte A actif] --> S[Copie de la session A<br/>dans %APPDATA%]
+    S --> R[Restauration de la session B]
+    R --> B[Application relancée<br/>sur le compte B]
+```
+
+<br/>
+
 <!-- ░░ FOOTER ░░ -->
 <div align="center">
   <br/>
