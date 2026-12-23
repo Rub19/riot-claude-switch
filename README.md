@@ -13,7 +13,7 @@
     <a href="https://github.com/Rub19/riot-claude-switch/releases/latest">
       <img src="https://img.shields.io/badge/Riot%20Switch-Télécharger-0d1117?style=for-the-badge&logo=riotgames&logoColor=38BDF8&labelColor=161b22" alt="Télécharger Riot Switch" />
     </a>
-    <a href="https://github.com/Rub19/riot-claude-switch/releases/tag/claude-v2.1.0">
+    <a href="https://github.com/Rub19/riot-claude-switch/releases/tag/claude-v2.1.1">
       <img src="https://img.shields.io/badge/Claude%20Switch-Télécharger-0d1117?style=for-the-badge&logo=claude&logoColor=38BDF8&labelColor=161b22" alt="Télécharger Claude Switch" />
     </a>
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0d1117?style=for-the-badge&logo=windows&logoColor=38BDF8&labelColor=161b22" alt="Windows" />
@@ -30,7 +30,7 @@
 | Widget | Pour | Raccourci | Télécharger |
 | :--- | :--- | :--- | :--- |
 | **[Riot Switch](#riot-switch)** | VALORANT, League of Legends, Riot Client | `Ctrl+Alt+R` | [Dernière version](https://github.com/Rub19/riot-claude-switch/releases/latest) |
-| **[Claude Switch](#claude-switch)** | Claude Desktop, Claude Code dans l'app | `Ctrl+Alt+C` | [Version 2.1.0](https://github.com/Rub19/riot-claude-switch/releases/tag/claude-v2.1.0) |
+| **[Claude Switch](#claude-switch)** | Claude Desktop, Claude Code dans l'app | `Ctrl+Alt+C` | [Version 2.1.1](https://github.com/Rub19/riot-claude-switch/releases/tag/claude-v2.1.1) |
 
 Les deux sont indépendants : installe celui que tu veux, ou les deux.
 

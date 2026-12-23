@@ -1,5 +1,5 @@
 ﻿param([switch]$Show, [string]$ExportIcon)
-$version = '2.1.0'
+$version = '2.1.1'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 [Windows.Media.RenderOptions]::ProcessRenderMode = 'SoftwareOnly'
 
@@ -833,25 +833,8 @@ function Switch-Window {
     elseif (((Get-Date) - $script:hiddenAt).TotalMilliseconds -gt 300) { Show-Window }
 }
 $tray.Add_MouseUp({ if ($_.Button -eq 'Left') { Switch-Window } })
-$menu = New-Object Windows.Forms.ContextMenuStrip -Property @{ ShowImageMargin = $false; ShowCheckMargin = $true; RenderMode = 'System'
-    BackColor = [Drawing.Color]::FromArgb(32, 32, 39); ForeColor = [Drawing.Color]::White; Font = (New-Object Drawing.Font('Segoe UI', 9.5)) }
-$menu.Add_Opening({
-    $menu.Items.Clear(); $_.Cancel = $false
-    $c = Get-Current
-    foreach ($a in (Get-Accounts)) {
-        $it = New-Object Windows.Forms.ToolStripMenuItem($a.Replace('&', '&&')) -Property @{ Tag = $a; Checked = ($a -eq $c) }
-        $it.Add_Click({ if ($this.Tag -ne (Get-Current)) { Switch-To $this.Tag } })
-        [void]$menu.Items.Add($it)
-    }
-    [void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
-    $w = New-Object Windows.Forms.ToolStripMenuItem('Ouvrir Claude Switch'); $w.Add_Click({ Show-Window }); [void]$menu.Items.Add($w)
-    $q = New-Object Windows.Forms.ToolStripMenuItem('Quitter'); $q.Add_Click({ $tray.Visible = $false; $app.Shutdown() }); [void]$menu.Items.Add($q)
-})
-$tray.ContextMenuStrip = $menu
-
-try {
-    Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
-using System; using System.Runtime.InteropServices; using System.Windows.Forms;
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System; using System.Drawing; using System.Drawing.Drawing2D; using System.Runtime.InteropServices; using System.Windows.Forms;
 public class ClaudeSwitchHotkey : NativeWindow {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
     public event EventHandler Pressed;
@@ -859,7 +842,78 @@ public class ClaudeSwitchHotkey : NativeWindow {
     public ClaudeSwitchHotkey(uint mods, uint vk) { CreateHandle(new CreateParams()); Ok = RegisterHotKey(Handle, 1, mods | 0x4000, vk); }
     protected override void WndProc(ref Message m) { if (m.Msg == 0x0312 && Pressed != null) Pressed(this, EventArgs.Empty); base.WndProc(ref m); }
 }
+public class SwitchMenu : ToolStripRenderer {
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
+    public Color Back, Hover, Fore, Muted, Accent, Line; public float S = 1;
+    bool round;
+    public void Round(IntPtr h) {
+        int two = 2, line = Line.R | Line.G << 8 | Line.B << 16;
+        try { round = DwmSetWindowAttribute(h, 33, ref two, 4) == 0; DwmSetWindowAttribute(h, 34, ref line, 4); } catch { }
+    }
+    static GraphicsPath Box(float x, float y, float w, float h, float r) {
+        var p = new GraphicsPath(); float d = r * 2;
+        p.AddArc(x, y, d, d, 180, 90); p.AddArc(x + w - d, y, d, d, 270, 90); p.AddArc(x + w - d, y + h - d, d, d, 0, 90); p.AddArc(x, y + h - d, d, d, 90, 90); p.CloseFigure(); return p;
+    }
+    static void Fill(Graphics g, Color c, float x, float y, float w, float h, float r) { using (var p = Box(x, y, w, h, r)) using (var b = new SolidBrush(c)) g.FillPath(b, p); }
+    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) { e.Graphics.Clear(Back); }
+    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) { if (!round) using (var p = new Pen(Line)) e.Graphics.DrawRectangle(p, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1); }
+    protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) { using (var b = new SolidBrush(Line)) e.Graphics.FillRectangle(b, 14 * S, e.Item.Height / 2, e.Item.Width - 28 * S, Math.Max(1, (int)S)); }
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) { }
+    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
+        var g = e.Graphics; var it = (ToolStripMenuItem)e.Item; float w = it.Width, h = it.Height; bool toggle = "#toggle".Equals(it.Tag);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (it.Selected) Fill(g, Hover, 5 * S, S, w - 10 * S, h - 2 * S, 7 * S);
+        if (it.Checked && !toggle) using (var b = new SolidBrush(Accent)) g.FillEllipse(b, 16 * S, h / 2 - 3.5f * S, 7 * S, 7 * S);
+        if (toggle) {
+            float tw = 28 * S, th = 16 * S, tx = w - tw - 14 * S, ty = (h - th) / 2;
+            Fill(g, it.Checked ? Accent : Line, tx, ty, tw, th, th / 2);
+            g.FillEllipse(Brushes.White, it.Checked ? tx + tw - th + 3 * S : tx + 3 * S, ty + 3 * S, th - 6 * S, th - 6 * S);
+        }
+        var r = new Rectangle((int)(32 * S), 0, (int)(w - (toggle ? 82 : 46) * S), (int)h);
+        TextRenderer.DrawText(g, it.Text, it.Font, r, it.Checked || it.Selected ? Fore : Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+    }
+}
 '@
+$menuLook = New-Object SwitchMenu -Property @{ Back = [Drawing.ColorTranslator]::FromHtml('#201F1C'); Hover = [Drawing.ColorTranslator]::FromHtml('#33312D'); Fore = [Drawing.ColorTranslator]::FromHtml('#F5F2EC'); Muted = [Drawing.ColorTranslator]::FromHtml('#CFC9C0'); Accent = [Drawing.ColorTranslator]::FromHtml('#D97757'); Line = [Drawing.ColorTranslator]::FromHtml('#3D3B36') }
+$menuDpi = [Drawing.Graphics]::FromHwnd([IntPtr]::Zero); $menuLook.S = $menuDpi.DpiX / 96; $menuDpi.Dispose()
+$menuFont = New-Object Drawing.Font('Segoe UI', 9.5); $menuBold = New-Object Drawing.Font('Segoe UI Semibold', 9.5)
+$menu = New-Object Windows.Forms.ContextMenuStrip -Property @{ ShowImageMargin = $false; ShowCheckMargin = $false; Renderer = $menuLook; Font = $menuFont; DropShadowEnabled = $false
+    BackColor = $menuLook.Back; AutoSize = $false }
+$menu.Add_HandleCreated({ $menuLook.Round($menu.Handle) })
+function Set-MenuSize {
+    $s = $menuLook.S; $w = 170 * $s
+    foreach ($i in $menu.Items) { if ($i -is [Windows.Forms.ToolStripMenuItem]) { if ($i.Checked -and $i.Tag -ne '#toggle') { $i.Font = $menuBold }; $w = [Math]::Max($w, [Windows.Forms.TextRenderer]::MeasureText($i.Text, $i.Font).Width + $(if ($i.Tag -eq '#toggle') { 92 } else { 54 }) * $s) } }
+    $w = [int][Math]::Min($w, 300 * $s)
+    $pad = [int](5 * $s); $h = 0; $last = $menu.Items.Count - 1
+    for ($k = 0; $k -le $last; $k++) {
+        $i = $menu.Items[$k]; $ih = [int]($(if ($i -is [Windows.Forms.ToolStripSeparator]) { 11 } else { 32 }) * $s)
+        $i.AutoSize = $false; $i.Size = New-Object Drawing.Size $w, $ih; $h += $ih
+        $i.Margin = New-Object Windows.Forms.Padding 0, $(if ($k -eq 0) { $pad } else { 0 }), 0, 0
+    }
+    $menu.Size = New-Object Drawing.Size $w, ($h + 2 * $pad)
+    $menu.PerformLayout()
+    $off = $menu.Items[0].Bounds.Y - $pad
+    if ($off -gt 0) { $menu.Height += $off }
+}
+function Update-Menu {
+    $menu.Items.Clear()
+    $c = Get-Current
+    foreach ($a in (Get-Accounts)) {
+        $it = New-Object Windows.Forms.ToolStripMenuItem($a) -Property @{ Tag = $a; Checked = ($a -eq $c) }
+        $it.Add_Click({ if ($this.Tag -ne (Get-Current)) { Switch-To $this.Tag } })
+        [void]$menu.Items.Add($it)
+    }
+    [void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
+    $w = New-Object Windows.Forms.ToolStripMenuItem('Ouvrir Claude Switch'); $w.Add_Click({ Show-Window }); [void]$menu.Items.Add($w)
+    $q = New-Object Windows.Forms.ToolStripMenuItem('Quitter'); $q.Add_Click({ $tray.Visible = $false; $app.Shutdown() }); [void]$menu.Items.Add($q)
+    Set-MenuSize
+}
+$menu.Add_Opening({ Update-Menu; $_.Cancel = $false })
+# Windows place le menu avant Opening : sa taille doit déjà être connue
+$tray.Add_MouseDown({ if ($_.Button -eq 'Right') { Update-Menu } })
+$tray.ContextMenuStrip = $menu
+
+try {
     $hotkey = New-Object ClaudeSwitchHotkey(3, 0x43)
     $hotkey.add_Pressed({ Switch-Window })
 } catch { $hotkey = $null }
