@@ -45,7 +45,8 @@ Riot Switch apparaît dans la zone de notification (à côté de l'heure) et dan
 | Basculer de compte | Clic sur un compte, touches **1 à 9** dans l'ordre de la liste, ou **clic droit sur l'icône tray** *(bascule refusée pendant une partie en cours)* |
 | Lancer le jeu | Bouton du **compte actif**, en haut du widget, avec son état (en ligne, invisible, en jeu, fermé) |
 | Personnaliser un compte | **« … »** ou clic droit : type (Main, Smurf, Alt), rang, jeu à lancer pour ce compte, copie du Riot ID, renommer, supprimer (annulable pendant 8 s) |
-| Rang automatique | Relevé tout seul quand VALORANT est lancé |
+| Vraies images | Ta carte de joueur VALORANT et ton fond de profil LoL, avec l’icône de chaque compte. LoL est relevé quand le client LoL est ouvert, puis gardé |
+| Rang automatique | Rang VALORANT de l’acte en cours, pour tous tes comptes, sans lancer le jeu |
 | Reconnexion nécessaire | Riot a refusé la session gardée : clique sur le compte et reconnecte-toi une fois avec **« Rester connecté »**, elle est réenregistrée toute seule |
 | Jeu à lancer | Ce qui s'ouvre après une bascule (Client, VALORANT ou League of Legends), pour les comptes sans choix propre |
 | Lancer avec Windows | Active ou coupe le démarrage automatique |
@@ -61,6 +62,8 @@ Riot Switch fait passer le chat par un petit relais local sur ton PC (même prin
 ## Fonctionnement et sécurité
 
 Aucun mot de passe n'est demandé ni stocké. Riot Switch copie la session « Rester connecté » du Riot Client (`%LOCALAPPDATA%\Riot Games\Riot Client\Data`) dans `%APPDATA%\RiotSwitch\<nom du compte>`, puis la remet en place lors de la bascule.
+
+Pour les images et les rangs, le widget interroge les serveurs de Riot avec la session déjà ouverte sur ton PC. Cette session n'est envoyée à personne d'autre. Les images viennent de valorant-api.com et communitydragon.org, qui ne reçoivent que le numéro de l'image, et sont gardées dans `%APPDATA%\RiotSwitch\.profils`.
 
 Chaque session est reconnue par l'identifiant du compte Riot : si tu changes de compte directement dans le Riot Client, Riot Switch ne l'écrase pas sur un autre profil.
 
