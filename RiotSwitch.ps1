@@ -1260,7 +1260,7 @@ public static class RsOffline
     }
 }
 '@
-$certUrl = 'https://github.com/Rub19/riot-switch/releases/download/chat-cert/chat.pfx'
+$certUrl = 'https://github.com/Rub19/riot-claude-switch/releases/download/chat-cert/chat.pfx'
 $script:certTry = [datetime]::MinValue
 function Test-CertOk($p) {
     if (-not (Test-Path $p)) { return $false }
@@ -1643,7 +1643,7 @@ $wakeTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval 
 $wakeTimer.Add_Tick({ if ($wake.WaitOne(0)) { Show-Window } })
 $wakeTimer.Start()
 
-$updateRepo = 'Rub19/riot-switch'
+$updateRepo = 'Rub19/riot-claude-switch'
 Add-Type -AssemblyName System.Net.Http
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $http = New-Object Net.Http.HttpClient

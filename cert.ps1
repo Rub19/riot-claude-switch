@@ -10,5 +10,5 @@ $token = ConvertTo-SecureString ([IO.File]::ReadAllText("$dir\cf-token").Trim())
 $cert = New-PACertificate 'chat-local.ethone.dev' -Plugin Cloudflare -PluginArgs @{ CFToken = $token } -CertKeyLength 2048 -PfxPass 'riotswitch' -Force:$Force
 if (-not $cert) { $cert = Get-PACertificate 'chat-local.ethone.dev' }
 Copy-Item $cert.PfxFullChain $Out -Force
-gh release upload chat-cert $Out --clobber --repo Rub19/riot-switch
+gh release upload chat-cert $Out --clobber --repo Rub19/riot-claude-switch
 "$Out valable jusqu'au $($cert.NotAfter)"
