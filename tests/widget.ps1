@@ -67,6 +67,12 @@ try {
     New-Item -ItemType Directory -Force "$profDir\img" | Out-Null
     foreach ($n in 'val-c1-icone.png', 'val-c1-large.png', 'lol-5-icone.jpg', 'lol-157001-large.jpg') { $f = [IO.File]::Create("$profDir\img\$n"); $enc = New-Object Windows.Media.Imaging.PngBitmapEncoder; $enc.Frames.Add($art.Frames[0]); $enc.Save($f); $f.Close() }
     [IO.File]::WriteAllText("$profDir\alpha.json", '{"card":"c1","icon":5,"skin":157001}')
+    [IO.File]::WriteAllText($rankFile, '{"ZOÉ":"Gold 2"}'); [IO.File]::WriteAllText("$profDir\alpha.json", '{"card":"c1","icon":5,"skin":157001,"rr":45,"gain":-18}'); Update-List
+    Check 'points de rang affiches' ((Find-Row 'ZOÉ').FindName('Sub').Text -eq 'alpha#EUW · 45 RR (-18)')
+    [IO.File]::WriteAllText("$profDir\alpha.json", '{"card":"c1","icon":5,"skin":157001,"rr":0,"gain":0}'); Update-List
+    Check '0 RR affiche, sans gain' ((Find-Row 'ZOÉ').FindName('Sub').Text -eq 'alpha#EUW · 0 RR')
+    [IO.File]::WriteAllText("$profDir\alpha.json", '{"card":"c1","icon":5,"skin":157001}'); Update-List
+    Check 'ancienne fiche sans points' ((Find-Row 'ZOÉ').FindName('Sub').Text -eq 'alpha#EUW')
     function Ban { Update-List; (Find-Row 'ZOÉ').FindName('Banner') }
     Check 'jeu VALORANT : une banniere' ((Ban).ColumnDefinitions.Count -eq 1)
     Set-Tag 'ZOÉ' 'riot_client' $gameFile; Check 'client : VALORANT et LoL cote a cote' ((Ban).ColumnDefinitions.Count -eq 2)

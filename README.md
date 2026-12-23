@@ -46,7 +46,7 @@ Riot Switch apparaît dans la zone de notification (à côté de l'heure) et dan
 | Lancer le jeu | Bouton du **compte actif**, en haut du widget, avec son état (en ligne, invisible, en jeu, fermé) |
 | Personnaliser un compte | **« … »** ou clic droit : type (Main, Smurf, Alt), rang, jeu à lancer pour ce compte, copie du Riot ID, renommer, supprimer (annulable pendant 8 s) |
 | Vraies images | Ta carte de joueur VALORANT et ton fond de profil LoL, avec l’icône de chaque compte. LoL est relevé quand le client LoL est ouvert, puis gardé |
-| Rang automatique | Rang VALORANT de l’acte en cours, pour tous tes comptes, sans lancer le jeu |
+| Rang automatique | Rang VALORANT de l’acte en cours, points (RR) et gain de la dernière partie classée, pour tous tes comptes, sans lancer le jeu |
 | Reconnexion nécessaire | Riot a refusé la session gardée : clique sur le compte et reconnecte-toi une fois avec **« Rester connecté »**, elle est réenregistrée toute seule |
 | Jeu à lancer | Ce qui s'ouvre après une bascule (Client, VALORANT ou League of Legends), pour les comptes sans choix propre |
 | Lancer avec Windows | Active ou coupe le démarrage automatique |

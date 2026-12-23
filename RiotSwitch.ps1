@@ -1,6 +1,79 @@
-﻿param([switch]$Show, [string]$ExportIcon)
-$version = '2.1.0'
+﻿param([switch]$Show, [string]$ExportIcon, [string]$Profils, [string]$RiotLock, [string]$LolLock)
+$version = '2.2.0'
+# Tourne dans un petit programme à part, fermé aussitôt, pour ne pas gonfler la mémoire du widget : lit cartes, rangs et profils LoL auprès de Riot, garde les images dans .profils
+$profWork = {
+    param($dir, $subs, $riotLock, $lolLock)
+    $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+    New-Item -ItemType Directory -Force "$dir\img" | Out-Null
+    function Local($lock, $path) { $p = (Get-Content -LiteralPath $lock -Raw).Split(':'); (& curl.exe -s -k -f --max-time 4 -u "riot:$($p[3])" "https://127.0.0.1:$($p[2])/$path" 2>$null) -join "`n" | ConvertFrom-Json }
+    function Web($u, $h = @{}) { Invoke-RestMethod $u -Headers $h -TimeoutSec 10 -UseBasicParsing }
+    function Pic($u, $file) {
+        $f = "$dir\img\$file"; if (Test-Path -LiteralPath $f) { return }
+        try { Invoke-WebRequest $u -OutFile "$f.tmp" -TimeoutSec 15 -UseBasicParsing; Move-Item -LiteralPath "$f.tmp" $f -Force; "NEUF $file" } catch { Remove-Item -LiteralPath "$f.tmp" -ErrorAction SilentlyContinue; "ERREUR image $file : $($_.Exception.Message)" }
+    }
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $prof = @{}; $was = @{}
+    foreach ($s in $subs) {
+        $o = @{ card = ''; cardAt = 0; icon = 0; skin = 0; at = 0; rr = -1; gain = 0 }
+        try { $j = [IO.File]::ReadAllText("$dir\$s.json") | ConvertFrom-Json; foreach ($k in @($o.Keys)) { if ($null -ne $j.$k) { $o[$k] = $j.$k } }; if ($null -eq $j.rr) { $o.at = 0 } } catch { }
+        $prof[$s] = $o; $was[$s] = "$($o.card)|$($o.icon)|$($o.skin)|$($o.rr)|$($o.gain)"
+    }
+    try {
+        $t = Local $riotLock 'entitlements/v1/token'
+        if ($t.accessToken) {
+            $reg = "$((Local $riotLock 'riotclient/region-locale').region)"
+            $shard = switch -Regex ($reg) { '^(EU|TR|RU|ME)' { 'eu' } '^(NA|BR|LA)' { 'na' } '^KR' { 'kr' } default { 'ap' } }
+            $pd = "https://pd.$shard.a.pvp.net"
+            $h = @{ Authorization = "Bearer $($t.accessToken)"; 'X-Riot-Entitlements-JWT' = $t.token; 'X-Riot-ClientVersion' = (Web 'https://valorant-api.com/v1/version').data.riotClientVersion
+                'X-Riot-ClientPlatform' = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"platformType":"PC","platformOS":"Windows","platformOSVersion":"10.0.19042.1.256.64bit","platformChipset":"Unknown"}')) }
+            $d = Get-Date
+            $act = ((Web 'https://valorant-api.com/v1/seasons').data | Where-Object { $_.type -match 'Act' -and [datetime]$_.startTime -le $d -and [datetime]$_.endTime -gt $d } | Select-Object -First 1).uuid
+            foreach ($s in $subs) {
+                $o = $prof[$s]; $me = $s -eq $t.subject
+                if (-not $me -and $now - $o.at -lt 3600000) { continue }
+                try {
+                    if ($me) { $c = (Web "$pd/personalization/v3/players/$s/playerloadout" $h).Identity.PlayerCardID; if ($c) { $o.card = $c; $o.cardAt = $now } }
+                    else {
+                        $m = (Web "$pd/match-history/v1/history/$s`?startIndex=0&endIndex=1" $h).History | Select-Object -First 1
+                        if ($m -and $m.GameStartTime -gt $o.cardAt) {
+                            $c = ((Web "$pd/match-details/v1/matches/$($m.MatchID)" $h).players | Where-Object { $_.subject -eq $s }).playerCard
+                            if ($c) { $o.card = $c; $o.cardAt = $m.GameStartTime }
+                        }
+                    }
+                    $mmr = Web "$pd/mmr/v1/players/$s" $h; $si = $mmr.QueueSkills.competitive.SeasonalInfoBySeasonID; $last = $mmr.LatestCompetitiveUpdate
+                    $o.rr = -1; $o.gain = 0
+                    if ($si -and $act -and $si.$act.CompetitiveTier) {
+                        "RANG $s $($si.$act.CompetitiveTier)"
+                        $o.rr = [int]$si.$act.RankedRating; if ($last.SeasonID -eq $act) { $o.gain = [int]$last.RankedRatingEarned }
+                    }
+                    $o.at = $now
+                } catch { "ERREUR valorant : $($_.Exception.Message)" }
+            }
+        }
+    } catch { "ERREUR riot : $($_.Exception.Message)" }
+    if ($lolLock) {
+        foreach ($s in $subs) {
+            $o = $prof[$s]
+            try { $x = (Local $lolLock "lol-summoner/v2/summoners/puuid/$s").profileIconId; if ($x) { $o.icon = $x } } catch { }
+            try { $x = (Local $lolLock "lol-summoner/v1/summoner-profile?puuid=$s").backgroundSkinId; if ($x) { $o.skin = $x } } catch { }
+        }
+    }
+    foreach ($s in $subs) {
+        $o = $prof[$s]
+        if ("$($o.card)" -match '^[0-9a-f-]{36}$') { $u = "https://media.valorant-api.com/playercards/$($o.card)"; Pic "$u/smallart.png" "val-$($o.card)-icone.png"; Pic "$u/wideart.png" "val-$($o.card)-large.png" }
+        $cd = 'https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1'
+        if ([int]$o.icon) { Pic "$cd/profile-icons/$([int]$o.icon).jpg" "lol-$([int]$o.icon)-icone.jpg" }
+        if ([int]$o.skin) { Pic "https://cdn.communitydragon.org/latest/champion/$([Math]::Floor([int]$o.skin / 1000))/splash-art/centered/skin/$([int]$o.skin % 1000)" "lol-$([int]$o.skin)-large.jpg" }
+        [IO.File]::WriteAllText("$dir\$s.json", ($o | ConvertTo-Json -Compress))
+        if ("$($o.card)|$($o.icon)|$($o.skin)|$($o.rr)|$($o.gain)" -ne $was[$s]) { "NEUF $s" }
+    }
+    $keep = $prof.Values | ForEach-Object { "val-$($_.card)-"; "lol-$($_.icon)-"; "lol-$($_.skin)-" }
+    Get-ChildItem "$dir\img" -File | Where-Object { $n = $_.Name; -not ($keep | Where-Object { $n.StartsWith($_) }) } | Remove-Item -ErrorAction SilentlyContinue
+}
+if ($Profils) { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; & $profWork "$env:APPDATA\RiotSwitch\.profils" $Profils.Split(',') $RiotLock $LolLock; return }
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
+[Windows.Media.RenderOptions]::ProcessRenderMode = 'SoftwareOnly'
 
 $bc = New-Object Windows.Media.BrushConverter
 function Br($h) { $bc.ConvertFromString($h) }
@@ -482,7 +555,9 @@ function New-Row($a, $on) {
     $rank = (Get-Tags $rankFile)[$a]; $rc2 = Get-RankColor $rank
     $re = Test-Path -LiteralPath "$store\$a\.relogin"
     $claims = Get-Claims "$store\$a"; $id = Get-RiotId $claims
-    $sub = if ($re) { 'Reconnexion nécessaire' } else { (@($id, $(if (-not $on) { Get-Ago $a })) | Where-Object { $_ }) -join ' · ' }
+    $pf = Get-Profile $claims.sub
+    $rr = $(if ($rank -and $pf -and $null -ne $pf.rr -and $pf.rr -ge 0) { "$($pf.rr) RR$(if ($pf.gain) { ' ({0:+0;-0})' -f [int]$pf.gain })" })
+    $sub = if ($re) { 'Reconnexion nécessaire' } else { (@($id, $(if ($rr) { $rr } elseif (-not $on) { Get-Ago $a })) | Where-Object { $_ }) -join ' · ' }
     $tg = (Get-Tags)[$a]
     $nw = [int]($(if ($on) { 194 } else { 208 }) - $(if ($rank) { $rank.Length * 6.8 + 8 } else { 0 }) - $(if ($tg) { $tg.Length * 6.5 + 20 } else { 0 }))
     $x = $(if ($on) { $heroXaml } else { $rowXaml })
@@ -495,6 +570,7 @@ function New-Row($a, $on) {
     $row.Tag = $a
     $row.Background = New-Object Windows.Media.SolidColorBrush((Col $(if ($on) { '#FF222229' } else { '#00FFFFFF' })))
     if ($rc2) { $rt = $row.FindName('RankTxt'); $rt.Text = $rank; $rt.Foreground = Br $rc2; $rt.Visibility = 'Visible' }
+    if ($rr -and -not $re) { $row.FindName('Sub').ToolTip = "$rr$(if ($pf.gain) { ', dernière partie classée entre parenthèses' })$(if (-not $on) { "`nCompte utilisé : $((Get-Ago $a).ToLower())" })" }
     Set-RowTag $row $tg
     $gm = (Get-Tags $gameFile)[$a]
     try { Set-RowArt $row $claims.sub $(if ($gm) { $gm } else { Get-GlobalLaunch }) } catch { Write-Log "Image de « $a » : $($_.Exception.Message)" }
@@ -1468,7 +1544,7 @@ function Hide-Window {
     $script:hiding = $true; $script:hiddenAt = Get-Date
     Close-AddBox
     $f = Anim 0 140 $null 0 (Ease Cubic EaseIn)
-    $f.Add_Completed({ if ($script:hiding) { $win.Hide(); $script:hiding = $false; Stop-Idle; Trim-Memory } })
+    $f.Add_Completed({ if ($script:hiding) { $win.Hide(); $script:hiding = $false; Stop-Idle; $xList.Children.Clear(); $script:pics = @{}; Trim-Memory } })
     $xCard.BeginAnimation([Windows.UIElement]::OpacityProperty, $f)
     $xSlide.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (Anim 10 140 $null 0 (Ease Cubic EaseIn)))
     $xZoom.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, (Anim 0.97 140))
@@ -1480,7 +1556,7 @@ function Stop-Idle {
     $xRot.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $null)
 }
 function Trim-Memory {
-    [GC]::Collect()
+    [Runtime.GCSettings]::LargeObjectHeapCompactionMode = 'CompactOnce'; [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
     try { $p = [Diagnostics.Process]::GetCurrentProcess(); $mn = $p.MinWorkingSet; $mx = $p.MaxWorkingSet; $p.MaxWorkingSet = [IntPtr]2MB; $p.MinWorkingSet = $mn; $p.MaxWorkingSet = $mx } catch { }
 }
 $trimTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(3) }
@@ -1640,80 +1716,14 @@ $app.Add_DispatcherUnhandledException({ Write-Log "Crash évité: $($_.Exception
 Update-List
 $valTiers = 'Iron', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Ascendant', 'Immortal', 'Radiant'
 function Get-TierName([int]$n) { if ($n -ge 3 -and $n -le 27) { $r = $valTiers[[Math]::Floor($n / 3) - 1]; if ($n -eq 27) { $r } else { "$r $($n % 3 + 1)" } } }
-# Tourne en arrière-plan : lit cartes, rangs et profils LoL auprès de Riot, garde les images dans .profils
-$profWork = {
-    param($dir, $subs, $riotLock, $lolLock)
-    $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
-    New-Item -ItemType Directory -Force "$dir\img" | Out-Null
-    function Local($lock, $path) { $p = (Get-Content -LiteralPath $lock -Raw).Split(':'); (& curl.exe -s -k -f --max-time 4 -u "riot:$($p[3])" "https://127.0.0.1:$($p[2])/$path" 2>$null) -join "`n" | ConvertFrom-Json }
-    function Web($u, $h = @{}) { Invoke-RestMethod $u -Headers $h -TimeoutSec 10 -UseBasicParsing }
-    function Pic($u, $file) {
-        $f = "$dir\img\$file"; if (Test-Path -LiteralPath $f) { return }
-        try { Invoke-WebRequest $u -OutFile "$f.tmp" -TimeoutSec 15 -UseBasicParsing; Move-Item -LiteralPath "$f.tmp" $f -Force; "NEUF $file" } catch { Remove-Item -LiteralPath "$f.tmp" -ErrorAction SilentlyContinue; "ERREUR image $file : $($_.Exception.Message)" }
-    }
-    $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $prof = @{}; $was = @{}
-    foreach ($s in $subs) {
-        $o = @{ card = ''; cardAt = 0; icon = 0; skin = 0; at = 0 }
-        try { $j = [IO.File]::ReadAllText("$dir\$s.json") | ConvertFrom-Json; foreach ($k in @($o.Keys)) { if ($j.$k) { $o[$k] = $j.$k } } } catch { }
-        $prof[$s] = $o; $was[$s] = "$($o.card)|$($o.icon)|$($o.skin)"
-    }
-    try {
-        $t = Local $riotLock 'entitlements/v1/token'
-        if ($t.accessToken) {
-            $reg = "$((Local $riotLock 'riotclient/region-locale').region)"
-            $shard = switch -Regex ($reg) { '^(EU|TR|RU|ME)' { 'eu' } '^(NA|BR|LA)' { 'na' } '^KR' { 'kr' } default { 'ap' } }
-            $pd = "https://pd.$shard.a.pvp.net"
-            $h = @{ Authorization = "Bearer $($t.accessToken)"; 'X-Riot-Entitlements-JWT' = $t.token; 'X-Riot-ClientVersion' = (Web 'https://valorant-api.com/v1/version').data.riotClientVersion
-                'X-Riot-ClientPlatform' = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"platformType":"PC","platformOS":"Windows","platformOSVersion":"10.0.19042.1.256.64bit","platformChipset":"Unknown"}')) }
-            $d = Get-Date
-            $act = ((Web 'https://valorant-api.com/v1/seasons').data | Where-Object { $_.type -match 'Act' -and [datetime]$_.startTime -le $d -and [datetime]$_.endTime -gt $d } | Select-Object -First 1).uuid
-            foreach ($s in $subs) {
-                $o = $prof[$s]; $me = $s -eq $t.subject
-                if (-not $me -and $now - $o.at -lt 21600000) { continue }
-                try {
-                    if ($me) { $c = (Web "$pd/personalization/v3/players/$s/playerloadout" $h).Identity.PlayerCardID; if ($c) { $o.card = $c; $o.cardAt = $now } }
-                    else {
-                        $m = (Web "$pd/match-history/v1/history/$s`?startIndex=0&endIndex=1" $h).History | Select-Object -First 1
-                        if ($m -and $m.GameStartTime -gt $o.cardAt) {
-                            $c = ((Web "$pd/match-details/v1/matches/$($m.MatchID)" $h).players | Where-Object { $_.subject -eq $s }).playerCard
-                            if ($c) { $o.card = $c; $o.cardAt = $m.GameStartTime }
-                        }
-                    }
-                    $si = (Web "$pd/mmr/v1/players/$s" $h).QueueSkills.competitive.SeasonalInfoBySeasonID
-                    $tier = $(if ($si -and $act) { $si.$act.CompetitiveTier }); if ($tier) { "RANG $s $tier" }
-                    $o.at = $now
-                } catch { "ERREUR valorant : $($_.Exception.Message)" }
-            }
-        }
-    } catch { "ERREUR riot : $($_.Exception.Message)" }
-    if ($lolLock) {
-        foreach ($s in $subs) {
-            $o = $prof[$s]
-            try { $x = (Local $lolLock "lol-summoner/v2/summoners/puuid/$s").profileIconId; if ($x) { $o.icon = $x } } catch { }
-            try { $x = (Local $lolLock "lol-summoner/v1/summoner-profile?puuid=$s").backgroundSkinId; if ($x) { $o.skin = $x } } catch { }
-        }
-    }
-    foreach ($s in $subs) {
-        $o = $prof[$s]
-        if ("$($o.card)" -match '^[0-9a-f-]{36}$') { $u = "https://media.valorant-api.com/playercards/$($o.card)"; Pic "$u/smallart.png" "val-$($o.card)-icone.png"; Pic "$u/wideart.png" "val-$($o.card)-large.png" }
-        $cd = 'https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1'
-        if ([int]$o.icon) { Pic "$cd/profile-icons/$([int]$o.icon).jpg" "lol-$([int]$o.icon)-icone.jpg" }
-        if ([int]$o.skin) { Pic "https://cdn.communitydragon.org/latest/champion/$([Math]::Floor([int]$o.skin / 1000))/splash-art/centered/skin/$([int]$o.skin % 1000)" "lol-$([int]$o.skin)-large.jpg" }
-        [IO.File]::WriteAllText("$dir\$s.json", ($o | ConvertTo-Json -Compress))
-        if ("$($o.card)|$($o.icon)|$($o.skin)" -ne $was[$s]) { "NEUF $s" }
-    }
-    $keep = $prof.Values | ForEach-Object { "val-$($_.card)-"; "lol-$($_.icon)-"; "lol-$($_.skin)-" }
-    Get-ChildItem "$dir\img" -File | Where-Object { $n = $_.Name; -not ($keep | Where-Object { $n.StartsWith($_) }) } | Remove-Item -ErrorAction SilentlyContinue
-}
+$self = $PSCommandPath
 $script:profJob = $null; $script:profAt = [datetime]::MinValue; $script:profKey = ''; $script:profErr = ''
-function Update-Profiles([int]$minutes = 10) {
+function Update-Profiles([int]$minutes = 20) {
     if ($script:profJob) {
         $j = $script:profJob
-        if (-not $j.Run.IsCompleted) { if (((Get-Date) - $script:profAt).TotalMinutes -gt 3) { [void]$j.Ps.BeginStop($null, $null); $script:profJob = $null; Write-Log 'Images : trop long, abandonné' }; return }
+        if (-not $j.Proc.HasExited) { if (((Get-Date) - $script:profAt).TotalMinutes -gt 3) { try { $j.Proc.Kill() } catch { }; $j.Proc.Dispose(); $script:profJob = $null; Write-Log 'Images : trop long, abandonné' }; return }
         $script:profJob = $null
-        try { $out = @($j.Ps.EndInvoke($j.Run)) } catch { $out = @("ERREUR $($_.Exception.Message)") } finally { $j.Ps.Dispose() }
+        $out = @($j.Proc.StandardOutput.ReadToEnd() -split "`r?`n"); $j.Proc.Dispose()
         $new = $false
         foreach ($l in $out) {
             if ("$l" -match '^RANG (\S+) (\d+)$') {
@@ -1724,6 +1734,7 @@ function Update-Profiles([int]$minutes = 10) {
         $err = @($out | Where-Object { "$_" -like 'ERREUR*' }) -join ' ; '
         if ($err -and $err -ne $script:profErr) { Write-Log "Images : $err" }; $script:profErr = $err
         if ($new) { $script:profNew = $true }
+        if (-not $win.IsVisible) { Trim-Memory }
     }
     if ($script:profNew -and (Test-Idle)) { $script:profNew = $false; if ($win.IsVisible) { Update-List } }
     $riotLock = "$env:LOCALAPPDATA\Riot Games\Riot Client\Config\lockfile"
@@ -1738,9 +1749,11 @@ function Update-Profiles([int]$minutes = 10) {
     foreach ($a in (Get-Accounts)) { $c = Get-Claims "$store\$a"; if ("$($c.sub)" -match '^[0-9a-f-]{36}$') { $names[$c.sub] = $a } }
     if (-not $names.Count) { return }
     $script:profAt = Get-Date; $script:profKey = $key
-    $ps = [powershell]::Create()
-    [void]$ps.AddScript($profWork.ToString()).AddArgument($profDir).AddArgument([string[]]$names.Keys).AddArgument($riotLock).AddArgument($lolLock)
-    $script:profJob = @{ Ps = $ps; Run = $ps.BeginInvoke(); Names = $names }
+    $q = '"'; $arg = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File $q$self$q -Profils $($names.Keys -join ',') -RiotLock $q$riotLock$q"
+    if ($lolLock) { $arg += " -LolLock $q$lolLock$q" }
+    $si = New-Object Diagnostics.ProcessStartInfo("$PSHOME\powershell.exe", $arg)
+    $si.UseShellExecute = $false; $si.CreateNoWindow = $true; $si.RedirectStandardOutput = $true; $si.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $script:profJob = @{ Proc = [Diagnostics.Process]::Start($si); Names = $names }
 }
 $script:yamlSeen = $null
 function Save-Live {
@@ -1760,7 +1773,12 @@ $script:guardAt = [datetime]::MinValue
 $guard = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(3) }
 $script:guardPid = 0
 $script:shownOff = $null
+$script:beat = 0; $script:trimAt = Get-Date
 $guard.Add_Tick({
+    if (-not $win.IsVisible) {
+        if (((Get-Date) - $script:trimAt).TotalMinutes -gt 5) { $script:trimAt = Get-Date; Trim-Memory }
+        if (++$script:beat % 3) { return }
+    }
     $off = Test-Offline
     if ($off -ne $script:shownOff) { $script:shownOff = $off; Set-Toggle $off $win.IsVisible $xOffTog $xOffTogX }
     if ($win.IsVisible) { Update-State }
